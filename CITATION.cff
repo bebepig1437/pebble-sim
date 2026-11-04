@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "PEBBLE: A Geant4 and Optical Monte Carlo Framework for Thin Composite Scintillators"
+abstract: >-
+  Geant4 model of energy deposition in thin scintillator discs, paired with a
+  ray-traced model of light collection through a wrapped disc, coupling layer and
+  silicon photomultiplier, plus an independent FLUKA transport cross-check.
+type: software
+version: 1.0.0
+date-released: "2026-11-22"
+license: GPL-3.0-only
+repository-code: "https://github.com/bebepig1437/pebble-bl4s-2027"
+authors:
+  - given-names: "Joseph"
+    family-names: "Hu"
+    alias: "bebepig1437"
+    email: "josephbhu2010@gmail.com"
+keywords:
+  - Geant4
+  - FLUKA
+  - scintillator
+  - composite scintillator
+  - SiPM
+  - Monte Carlo
+  - optical transport
