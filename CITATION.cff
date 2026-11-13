@@ -9,7 +9,7 @@ type: software
 version: 1.0.0
 date-released: "2026-11-22"
 license: GPL-3.0-only
-repository-code: "https://github.com/bebepig1437/pebble-bl4s-2027"
+repository-code: "https://github.com/bebepig1437/pebble-sim"
 authors:
   - given-names: "Joseph"
     family-names: "Hu"
