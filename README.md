@@ -120,7 +120,10 @@ used to translate deposited energy into photoelectrons.
 `run_pipeline.py` reads `config.local.json` when it exists and falls back to
 `config.json`. The local file is gitignored: use it to keep private material
 definitions and their calibration out of version control while the public
-template keeps the smoke test working.
+template keeps the smoke test working. The shipped `config.json` therefore holds
+only generic template materials — a reference plastic and two TiO₂-loaded
+composites — and says nothing about any particular sample; keep your own
+definitions in `config.local.json`.
 
 ## Command line
 
