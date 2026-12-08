@@ -1,0 +1,190 @@
+# PEBBLE
+
+**A Geant4 + 3D optical Monte Carlo framework for thin composite scintillators.**
+
+PEBBLE models a thin scintillator disc in an electron beam and answers two
+separate questions about it from one configuration file:
+
+- **How much energy does the beam leave in the disc?** A Geant4 application
+  steps each primary through a trigger telescope, the disc and a downstream
+  calorimeter, and writes one CSV row per event.
+- **How much of the resulting light reaches the photodetector?** A vectorised
+  NumPy ray tracer follows scintillation photons through the disc to a silicon
+  photomultiplier aperture, including Fresnel reflection, total internal
+  reflection, bulk absorption, scattering, and a reflective wrap.
+
+A third layer re-runs the transport in **FLUKA** so that the Geant4 energy
+deposition can be checked against an independent code rather than trusted on its
+own.
+
+The framework is material-agnostic: a sample is described by a composition, a
+density and a set of optical parameters in `config.json`, with a generic
+reference plastic and two generic composite samples shipped as a working
+template.
+
+## Architecture
+
+```
+config.json ──► run_pipeline.py ──► src/sim.cc          (Geant4 transport)
+    │                 │             └─► results/raw_csv/*.csv + *.meta.json
+    │                 │
+    │                 ├────────────► src/optical_mc.py   (NumPy photon tracer)
+    │                 │
+    │                 └────────────► Moyal fit / Highland cross-check
+    │                                └─► results/summary_table.md, fig1..fig4
+    │
+    └────────────► fluka/build_input.py ──► rfluka ──► fluka/run/<tag>/EVENTBIN
+                                            └─► fluka/compare_fluka.py
+                                                └─► results/fluka_crosscheck_table.csv
+```
+
+**Transport.** A single-file C++ application on `FTFP_BERT` with
+`G4EmStandardPhysics_option4`, chosen for thin-slab electromagnetic accuracy. It
+records energy deposition in each trigger paddle and in the disc, the primary's
+entry and exit direction across the disc, and the bremsstrahlung photons created
+inside it. The downstream calorimeter is represented only by the kinetic energy
+entering its front face; developing a full electromagnetic shower there
+dominates the runtime and adds nothing to the disc measurement, so the track is
+stopped at the face.
+
+**Optics.** Photons are traced from their production point to the detector
+through Fresnel and total-internal reflection at the disc faces, absorption and
+isotropic scattering in the bulk, specular reflection off the wrap, and
+transmission through the coupling and window layers. A 100,000-photon sample
+takes about a second per disc, which is why the optics run outside Geant4.
+
+**Checks.** Energy-loss spectra are fitted with a Moyal distribution, whose
+location parameter estimates the Landau most-probable value. The simulated
+multiple-scattering angle is compared with the PDG Highland formula.
+
+## Quick start
+
+```bash
+conda env create -f environment.yml
+conda activate thin-scint
+
+python run_pipeline.py --smoke-test    # 2,000 events, about 30 s
+python run_pipeline.py                 # full statistics, about 2–3 min
+python run_pipeline.py --skip-geant4   # re-plot from existing CSVs, about 3 s
+```
+
+`environment.yml` pins the headless `geant4=*=noqt*` build, so `--vis` reports
+that no viewer is available; a Qt build plus `-DTHIN_SCINT_VIS=ON` at configure
+time enables it. The `expat` and `zlib` entries are there because Geant4's CMake
+config requires versions newer than the ones the macOS SDK ships.
+
+## Configuring a scan
+
+`config.json` is the only file you need to edit for a sweep. It has four blocks:
+
+| Block | Contents |
+| --- | --- |
+| `project` | Run label, particle, seed, full and smoke event counts, worker count |
+| `beam` | Nominal energy, energy scan, energy spread, beam spot diameter |
+| `geometry` | Disc diameter, nominal thickness, thickness scan, trigger and SiPM sizes |
+| `materials` | One entry per sample: transport and optical properties |
+| `optical_mc` | Photon count, bounce limit, interface indices, wrap reflectivity, PDE, threshold |
+
+A material entry describes its transport properties in one of two ways:
+
+```jsonc
+// A single known composition (Geant4 builds it from NIST when nist_material is set)
+{ "id": "Reference_Plastic",
+  "nist_material": "G4_PLASTIC_SC_VINYLTOLUENE",
+  "composition": { "C": 10, "H": 11 }, "density_g_cm3": 1.032, "loading_wt": 0.0 }
+
+// A two-component composite: filler loading in a matrix, rule-of-mixtures density
+{ "id": "Composite_A",
+  "filler": { "composition": { "Ti": 1, "O": 2 }, "density_g_cm3": 4.23 },
+  "matrix": { "composition": { "C": 8, "H": 8 }, "density_g_cm3": 1.05 },
+  "loading_wt": 0.25 }
+```
+
+Every entry also carries optical parameters (`rindex`, `abs_length_mm`,
+`scat_length_mm`) and a light-yield estimate (`light_yield_nominal/_min/_max`)
+used to translate deposited energy into photoelectrons.
+
+`run_pipeline.py` reads `config.local.json` when it exists and falls back to
+`config.json`. The local file is gitignored: use it to keep private material
+definitions and their calibration out of version control while the public
+template keeps the smoke test working.
+
+## Command line
+
+`run_pipeline.py`:
+
+| Flag | Effect |
+| --- | --- |
+| `--smoke-test` | 2,000 events and a reduced photon sample for a fast check |
+| `--skip-geant4` | Reuse the cached per-event CSVs, re-run optics and plots only |
+
+The Geant4 executable can also be driven directly, which is useful when
+debugging one configuration:
+
+```bash
+./build/thin_scint_sim --material Composite_A --loading 0.25 \
+  --thickness 2.0 --diameter 25.0 --energy 3.0 --espread 0.15 \
+  --beam-diam 20.0 --particle e- --events 5000 --seed 12345 --out /tmp/x.csv
+
+# the same sample expressed as a NIST material instead of a composite
+./build/thin_scint_sim --nist-material G4_PLASTIC_SC_VINYLTOLUENE --events 5000
+```
+
+`--material` is a label carried into the output metadata; the physics comes from
+`--nist-material` or from `--filler-composition` / `--matrix-composition` with
+`--filler-density` / `--matrix-density` and `--loading`. Compositions use
+`Element:count` pairs, for example `--filler-composition Ti:1,O:2`.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `config.json` | Generic beam, geometry, material and optical parameters |
+| `src/sim.cc` | Geant4 application: geometry, stepping action, CSV output |
+| `src/optical_mc.py` | Vectorised photon transport and collection efficiency |
+| `run_pipeline.py` | Builds the code, runs the sweep in parallel, fits, cross-checks, plots |
+| `fluka/build_input.py` | Writes FLUKA inputs from the same config |
+| `fluka/run_fluka.py` | Runs `rfluka` and parses its per-event `EVENTBIN` output |
+| `fluka/compare_fluka.py` | Side-by-side FLUKA vs Geant4 comparison table and figure |
+| `results/` | Generated figures, per-job metrics and the summary table (gitignored) |
+
+## FLUKA cross-check
+
+`fluka/` re-runs the same geometry and beam in FLUKA, scores the disc and both
+trigger paddles with `EVENTBIN`, and reports the trigger fraction and the
+energy-loss MPV next to Geant4's values. It builds the materials from the same
+config through `fluka/build_input.py`, so the two codes describe the same matter.
+
+```bash
+. fluka/env.sh                                   # macOS FLUKA toolchain fixes
+conda run -n thin-scint python fluka/run_fluka.py --events 25000
+conda run -n thin-scint python fluka/compare_fluka.py
+```
+
+The comparison flags any MPV or mean-energy disagreement above 5%. Metrics that
+FLUKA cannot produce in this model — the exit-angle RMS and the bremsstrahlung
+yield — are printed as `not scored` rather than estimated, because `EVENTBIN`
+gives neither per-primary exit direction nor secondary photons. See
+[`fluka/README.md`](fluka/README.md) for the details, including the failure modes
+worth knowing about (`rfluka` exits 0 even when FLUKA aborts).
+
+## Scope and limits
+
+Everything here is simulation, not measurement: it tells you whether a sample is
+worth building and what size the detector needs to be.
+
+Material parameters are literature values or estimates. Light yields are ranges
+and the figures show those ranges as bands. Absorption and scattering lengths
+are nominal, scattering is isotropic rather than angularly resolved, and the
+optical model works at a single design wavelength of 450 nm. Electronics, timing
+resolution and calibration are not simulated, and the calorimeter is a front-face
+energy tally rather than a shower model.
+
+The FLUKA side covers energy deposition and the trigger only; light collection is
+checked internally (Fresnel/TIR behaviour, convergence, seed studies) rather than
+by a second code.
+
+## License
+
+Released under the [GNU General Public License v3.0](LICENSE). Contributions are
+accepted under the same license; see [CONTRIBUTING.md](CONTRIBUTING.md).
