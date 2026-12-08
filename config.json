@@ -1,0 +1,97 @@
+{
+  "project": {
+    "name": "Thin Scintillator Framework",
+    "facility": "Generic Test Beam",
+    "particle": "e-",
+    "seed": 12345,
+    "events_full": 25000,
+    "events_smoke": 2000,
+    "max_workers": 4
+  },
+  "beam": {
+    "nominal_energy_GeV": 3.0,
+    "energy_scan_GeV": [1.0, 3.0, 6.0],
+    "energy_spread_GeV": 0.15,
+    "beam_diameter_mm": 20.0
+  },
+  "geometry": {
+    "disc_diameter_mm": 25.0,
+    "nominal_thickness_mm": 2.0,
+    "thickness_scan_mm": [1.0, 2.0, 3.0],
+    "trigger_xy_mm": 10.0,
+    "sipm_xy_mm": 3.0
+  },
+  "materials": [
+    {
+      "id": "Reference_Plastic",
+      "label": "Reference Plastic",
+      "nist_material": "G4_PLASTIC_SC_VINYLTOLUENE",
+      "composition": {"C": 10, "H": 11},
+      "density_g_cm3": 1.032,
+      "loading_wt": 0.0,
+      "color": "#2563EB",
+      "rindex": 1.58,
+      "abs_length_mm": 3800.0,
+      "scat_length_mm": 10000.0,
+      "light_yield_nominal": 10000.0,
+      "light_yield_min": 9500.0,
+      "light_yield_max": 10500.0
+    },
+    {
+      "id": "Composite_A",
+      "label": "Composite A",
+      "filler": {
+        "composition": {"Ti": 1, "O": 2},
+        "density_g_cm3": 4.23
+      },
+      "matrix": {
+        "composition": {"C": 8, "H": 8},
+        "density_g_cm3": 1.05
+      },
+      "loading_wt": 0.25,
+      "color": "#EA580C",
+      "rindex": 1.45,
+      "abs_length_mm": 250.0,
+      "scat_length_mm": 500.0,
+      "light_yield_nominal": 10000.0,
+      "light_yield_min": 5000.0,
+      "light_yield_max": 15000.0
+    },
+    {
+      "id": "Composite_B",
+      "label": "Composite B",
+      "filler": {
+        "composition": {"Ti": 1, "O": 2},
+        "density_g_cm3": 4.23
+      },
+      "matrix": {
+        "composition": {"C": 8, "H": 8},
+        "density_g_cm3": 1.05
+      },
+      "loading_wt": 0.60,
+      "color": "#DC2626",
+      "rindex": 1.54,
+      "abs_length_mm": 180.0,
+      "scat_length_mm": 300.0,
+      "light_yield_nominal": 10000.0,
+      "light_yield_min": 5000.0,
+      "light_yield_max": 15000.0
+    }
+  ],
+  "optical_mc": {
+    "n_photons": 100000,
+    "max_bounces": 200,
+    "grease_rindex": 1.465,
+    "sipm_epoxy_rindex": 1.55,
+    "esr_reflectivity": 0.985,
+    "sipm_pde_450nm": 0.40,
+    "trigger_threshold_pe": 20.0,
+    "mie_control": {
+      "label": "Hazy scattering control",
+      "compare_material": "Composite_A",
+      "rindex": 1.45,
+      "abs_length_mm": 150.0,
+      "scat_length_mm": 0.4
+    }
+  }
+}

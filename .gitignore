@@ -1,0 +1,31 @@
+# Generated simulation output: figures, summary tables, per-event CSVs and
+# their metadata. Local runs stay on this machine and never get pushed.
+results/
+*.csv
+*.meta.json
+*.png
+
+# CMake build tree and compiled binary
+build/
+
+# Private configuration holding real material formulations and tuning.
+# The repository ships config.json (generic template) only.
+config.local.json
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Tooling / OS
+.freebuff/
+.DS_Store
+
+# FLUKA: run products and licence material (never redistributable)
+fluka/run/
+fluka.key
+*.key
+*_fort.*
+*.out
+*.err
+*.log
+*.lis
