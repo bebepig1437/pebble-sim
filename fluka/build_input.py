@@ -328,6 +328,13 @@ def build(cfg, mat, thickness_mm, energy_GeV, events, seed, prod_cut_MeV=None,
         card("EVENTBIN", [10.0, "ENERGY", 54.0, pad, pad, PADDLE_Z_MM[1] / 10 + pad], "S2SCORE"),
         card("EVENTBIN", [-pad, -pad, PADDLE_Z_MM[1] / 10 - pad, 1.0, 1.0, 1.0], "&"),
         card("RANDOMIZ", [float(seed)]),
+        # WHAT(1)>=100 activates MGDRAW; WHAT(2) is unused because mgdraw.f
+        # opens its own file; WHAT(4)=1 adds the USDRAW call that counts
+        # bremsstrahlung secondaries at creation.
+        # WHAT(3)=2 (MGDRAW, EEDRAW, BXDRAW) and not 3: with 3 the boundary
+        # crossing drawing is not called at all in this FLUKA version, which
+        # leaves the exit-angle columns empty.
+        card("USERDUMP", [200.0, 49.0, 2.0, 1.0]),
         card("START", [float(events)]),
         "STOP",
     ]

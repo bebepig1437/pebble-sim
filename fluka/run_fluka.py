@@ -22,6 +22,7 @@ Usage:
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -35,9 +36,13 @@ import pandas as pd
 import build_input as bi
 
 ROOT = Path(__file__).resolve().parent.parent
+FLUKA_DIR = Path(__file__).resolve().parent
 RUN_DIR = ROOT / "fluka" / "run"
 GEANT4_CSV = ROOT / "results" / "all_metrics.csv"
 RUN_TIMEOUT_S = 6 * 3600          # a wedged job must not block the pool forever
+MGDRAW_SRC = FLUKA_DIR / "mgdraw.f"
+MGDRAW_BUILD = FLUKA_DIR / "build" / "mgdraw"
+MGDRAW_UNIT_FILE = "dutdraw.dat"   # name mgdraw.f opens, rfluka renames it
 
 sys.path.insert(0, str(ROOT))      # for the shared Moyal fitter
 
@@ -47,18 +52,61 @@ ABORT_MARKERS = ("STOP", "Abort called")
 def clear_outputs(directory, tag):
     """Remove this run's previous outputs so a failure cannot look like success."""
     for pattern in (f"{tag}001_fort.*", f"{tag}001.err", f"{tag}001.log",
-                    f"{tag}001.out", f"ran{tag}001"):
+                    f"{tag}001.out", f"ran{tag}001",
+                    f"{tag}001_{MGDRAW_UNIT_FILE}"):
         for stale in directory.glob(pattern):
             stale.unlink()
 
 
+def build_mgdraw(force=False):
+    """Compile fluka/mgdraw.f and link it into a FLUKA executable.
+
+    Returns the executable path, or None when the build tools are not set up.
+    The executable carries the user routine that scores the exit angle and the
+    bremsstrahlung yield; rfluka is pointed at it with -e.
+
+    FLUKA's own libfluka.a already contains a dummy mgdraw object, so the new
+    object replaces that member in a private copy of the archive instead of
+    being linked beside it, which would be a duplicate symbol.
+    """
+    exe = MGDRAW_BUILD / "fluka_mgdraw"
+    if exe.exists() and not force and exe.stat().st_mtime >= MGDRAW_SRC.stat().st_mtime:
+        return exe
+    if shutil.which("fff") is None or shutil.which("lfluka") is None:
+        return None
+    fluka_pro = os.environ.get("FLUPRO")
+    if not fluka_pro:
+        return None
+    MGDRAW_BUILD.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(MGDRAW_SRC, MGDRAW_BUILD / "mgdraw.f")
+    steps = [
+        ["fff", "mgdraw.f"],
+    ]
+    for cmd in steps:
+        proc = subprocess.run(cmd, cwd=MGDRAW_BUILD, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise SystemExit(f"{' '.join(cmd)} failed:\n{proc.stdout}{proc.stderr}")
+    library = Path(fluka_pro) / "lib" / "libfluka.a"
+    shutil.copy2(library, MGDRAW_BUILD / "libfluka.a")
+    subprocess.run(["ar", "r", "libfluka.a", "mgdraw.o"], cwd=MGDRAW_BUILD, check=True)
+    proc = subprocess.run(["lfluka", f"-L{MGDRAW_BUILD}", "-o", str(exe), "-m", "fluka",
+                           "mgdraw.o"], cwd=MGDRAW_BUILD, capture_output=True, text=True)
+    if proc.returncode != 0 or not exe.exists():
+        raise SystemExit(f"lfluka failed:\n{proc.stdout}{proc.stderr}")
+    return exe
+
+
 def run_one(job):
     """Run one rfluka job. Returns (tag, ok, message)."""
-    tag, path = job
+    tag, path, exe = job
     directory = path.parent
     clear_outputs(directory, tag)
+    command = ["rfluka"]
+    if exe is not None:
+        command += ["-e", str(exe)]
+    command += ["-M", "1", path.name]
     try:
-        proc = subprocess.run(["rfluka", "-M", "1", path.name], cwd=directory,
+        proc = subprocess.run(command, cwd=directory,
                               capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return tag, False, f"rfluka timed out after {RUN_TIMEOUT_S} s"
@@ -101,6 +149,81 @@ def parse_eventbin(path):
     return np.array(values)
 
 
+REGION_RE = re.compile(r"Region n\.\s+(\d+)\s+(\S+)")
+
+
+def region_numbers(out_path):
+    """{region name: region number} from the table FLUKA prints in its .out.
+
+    Keeps the sample region a property of the geometry that actually ran, not a
+    constant in the scoring code or in this file.
+    """
+    found = {}
+    if not out_path.exists():
+        return found
+    for line in out_path.read_text(errors="replace").splitlines():
+        match = REGION_RE.search(line)
+        if match:
+            found.setdefault(match.group(2), int(match.group(1)))
+    return found
+
+
+def parse_mgdraw(path, dut_region, n_events):
+    """Per-event scoring from fluka/mgdraw.f, in EVENTBIN event order.
+
+    'C' lines hold a primary-electron boundary crossing ('C primary mreg
+    newreg cx cy cz'), 'G' lines hold the number of photons above 1 MeV
+    created in a region in that event. The direction values are cosines, so
+    the angle is taken with atan2 exactly as the Geant4 CSV stores it. Which
+    region is the sample comes from the .out file, never a constant here.
+    """
+    theta_x = np.full(n_events, np.nan)
+    theta_y = np.full(n_events, np.nan)
+    brem = np.zeros(n_events, dtype=int)
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        raise SystemExit(f"no per-event scoring file at {path}; rerun fluka/run_fluka.py "
+                         "so the user routine produces it")
+    if dut_region is None:
+        raise SystemExit("cannot find regDUT in the FLUKA .out region table")
+    crossings, counts = {}, {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 7 and parts[0] == "C":
+            crossings.setdefault(int(parts[1]), []).append(
+                (int(parts[2]), int(parts[3]), *(float(v) for v in parts[4:7])))
+        elif len(parts) == 4 and parts[0] == "G" and int(parts[2]) == dut_region:
+            counts[int(parts[1])] = counts.get(int(parts[1]), 0) + int(parts[3])
+    for event, seen in crossings.items():
+        if not 1 <= event <= n_events:
+            continue
+        entry = next((c for c in seen if c[1] == dut_region), None)
+        exit_ = next((c for c in reversed(seen) if c[0] == dut_region), None)
+        if entry is not None and exit_ is not None:
+            i = event - 1
+            # tuple layout: (mreg, newreg, cx, cy, cz)
+            theta_x[i] = (np.arctan2(exit_[2], exit_[4]) - np.arctan2(entry[2], entry[4])) * 1e3
+            theta_y[i] = (np.arctan2(exit_[3], exit_[4]) - np.arctan2(entry[3], entry[4])) * 1e3
+    for event, count in counts.items():
+        if 1 <= event <= n_events:
+            brem[event - 1] = count
+    return {
+        "n": n_events,
+        "theta_x": theta_x,
+        "theta_y": theta_y,
+        "brem": brem,
+        "entered": np.isfinite(theta_x),
+    }
+
+
+def core_rms(theta_x, theta_y):
+    """Planar RMS over the 98% core, the same estimator run_pipeline uses."""
+    core_x = theta_x[np.abs(theta_x) < np.percentile(np.abs(theta_x), 98.0)]
+    core_y = theta_y[np.abs(theta_y) < np.percentile(np.abs(theta_y), 98.0)]
+    return float(np.sqrt(0.5 * (np.mean(core_x ** 2) + np.mean(core_y ** 2))))
+
+
 def moyal_mpv(edep):
     """Moyal location parameter, from the pipeline's own fitter.
 
@@ -133,11 +256,22 @@ def analyse(tag, directory, expected_events=None):
 
     dut, s1, s2 = dut * 1e3, s1 * 1e3, s2 * 1e3             # GeV -> MeV
     triggered = (s1 > 0.05) & (s2 > 0.05)
+
+    # Exit angle and bremsstrahlung yield come from the user routine.
+    regions = region_numbers(directory / f"{tag}001.out")
+    mg = parse_mgdraw(directory / f"{tag}001_{MGDRAW_UNIT_FILE}", regions.get("regDUT"),
+                      len(dut))
+    core = triggered & mg["entered"]
+    theta = core_rms(mg["theta_x"][core], mg["theta_y"][core]) if core.sum() > 100 else float("nan")
+    brem = 100.0 * float(np.mean(mg["brem"][triggered] > 0)) if triggered.sum() else float("nan")
     return {
         "n": int(len(dut)),
         "trigger_pct": 100.0 * float(triggered.mean()),
         "mpv_all": moyal_mpv(dut),
         "mpv_trig": moyal_mpv(dut[triggered]) if triggered.sum() > 100 else float("nan"),
+        "theta_rms_mrad": theta,
+        "brem_rate_pct": brem,
+        "n_angle": int(core.sum()),
     }
 
 
@@ -175,6 +309,17 @@ def geant4_reference(thickness, energy):
     return dict(zip(match["mat_id"], match["mpv_MeV"]))
 
 
+def geant4_scatter_reference(thickness, energy):
+    """Geant4 (theta_rms, brem_rate) per material for this configuration."""
+    if not GEANT4_CSV.exists():
+        return {}
+    frame = pd.read_csv(GEANT4_CSV)
+    match = frame[np.isclose(frame["thickness_mm"], thickness)
+                  & np.isclose(frame["energy_GeV"], energy)]
+    return {r["mat_id"]: (r["rms_scatter_mrad"], r["brem_rate_pct"])
+            for _, r in match.iterrows()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--events", type=int, default=5000)
@@ -204,6 +349,14 @@ def main():
     if not args.skip_run and shutil.which("rfluka") is None:
         raise SystemExit("rfluka is not on PATH; run '. fluka/env.sh' first")
 
+    exe = None
+    if not args.skip_run:
+        exe = build_mgdraw()
+        if exe is None:
+            raise SystemExit("cannot build fluka/mgdraw.f: run '. fluka/env.sh' first "
+                             "so fff, lfluka and FLUPRO are set")
+        print(f"user routine: {exe.relative_to(ROOT)}")
+
     jobs, inputs = [], []
     for i, mat in enumerate(materials):
         tag = bi.tag_for(mat, thickness, energy)
@@ -213,7 +366,7 @@ def main():
             path = bi.write_input(cfg, mat, thickness, energy, args.events,
                                   cfg["project"]["seed"] + 17 * i, args.prod_cut,
                                   args.defaults)
-        jobs.append((tag, path))
+        jobs.append((tag, path, exe))
         inputs.append(path)
 
     if args.skip_run:
@@ -253,6 +406,7 @@ def main():
                   f"input uses {cut_in_input if cut_in_input is not None else 'no cut'}")
 
     reference = geant4_reference(thickness, energy)
+    scatter_ref = geant4_scatter_reference(thickness, energy)
     print(f"{'material':<22}{'N':>6}{'trig%':>8}{'MPV all':>10}{'MPV trig':>10}"
           f"{'Geant4':>9}{'delta%':>9}")
     rows = {}
@@ -268,10 +422,28 @@ def main():
         print(f"{mat['id']:<22}{result['n']:>6}{result['trigger_pct']:>8.1f}"
               f"{result['mpv_all']:>10.3f}{mpv:>10}{ref_txt:>9}{delta_txt:>9}")
 
+    # The two metrics the user routine adds, against the same Geant4 numbers.
+    print()
+    print(f"{'material':<22}{'theta G4':>10}{'theta FL':>9}{'dtheta%':>9}"
+          f"{'brem G4%':>10}{'brem FL%':>10}{'dbrem%':>9}")
+    for mat in materials:
+        result = rows[mat["id"]]
+        th4, br4 = scatter_ref.get(mat["id"], (float("nan"), float("nan")))
+        thf, brf = result["theta_rms_mrad"], result["brem_rate_pct"]
+        dth = 100.0 * (thf - th4) / th4 if np.isfinite(thf) and np.isfinite(th4) else float("nan")
+        dbr = brf - br4 if np.isfinite(brf) and np.isfinite(br4) else float("nan")
+        print(f"{mat['id']:<22}{th4:>10.3f}{thf:>9.3f}{dth:>7.1f}  "
+              f"{br4:>10.2f}{brf:>10.2f}{dbr:>7.2f}")
+    print("  theta: 98% core planar RMS over triggered events with an entry and an exit"
+          " crossing; brem: % of triggered events with a >1 MeV photon from the sample,"
+          " difference in percentage points")
+
     out = RUN_DIR / "fluka_comparison.json"
     out.write_text(json.dumps({"thickness_mm": thickness, "energy_GeV": energy,
                                "events": events_in_input, "defaults": defaults,
-                               "prod_cut_MeV": cut_in_input, "results": rows}, indent=2))
+                               "prod_cut_MeV": cut_in_input,
+                               "user_routine": str(exe.relative_to(ROOT)) if exe else None,
+                               "results": rows}, indent=2, default=str))
     print(f"\nwrote {out.relative_to(ROOT)}")
 
 
