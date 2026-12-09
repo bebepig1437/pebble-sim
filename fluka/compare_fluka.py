@@ -10,10 +10,10 @@ the per-event CSV, the FLUKA side from the per-event EVENTBIN files, and the
 only constants here are the discrepancy thresholds to flag and the nominal
 configuration to look at.
 
-Metrics that FLUKA cannot produce in this model (RMS scattering angle, brems
-yield) are reported as `not scored` rather than estimated: FLUKA scores energy
-deposition with EVENTBIN and has no user routine (mgdraw.f) for exit direction
-or secondary photons.
+Energy deposition, the trigger, the exit angle and the bremsstrahlung yield all
+come from the files on disk. The angle and the yield come from `mgdraw.f`, the
+user routine that `run_fluka.py` compiles and links; without it the last two
+columns cannot be filled, and this script says so instead of guessing.
 
 Usage:
     python fluka/compare_fluka.py
@@ -92,15 +92,25 @@ def fluka_metrics(directory, tag):
         raise SystemExit(f"inconsistent event counts for {tag}: {len(dut)}/{len(s1)}/{len(s2)}")
     triggered = (s1 > 0.05) & (s2 > 0.05)
 
+    # Exit angle and bremsstrahlung yield come from the user routine, in the
+    # same per-event form as the Geant4 CSV, so the same estimators apply.
+    regions = run_fluka.region_numbers(directory / f"{tag}001.out")
+    mg = run_fluka.parse_mgdraw(directory / f"{tag}001_{run_fluka.MGDRAW_UNIT_FILE}",
+                                regions.get("regDUT"), len(dut))
+    core = triggered & mg["entered"]
+    theta = (run_fluka.core_rms(mg["theta_x"][core], mg["theta_y"][core])
+             if core.sum() > 100 else None)
+    brem = 100.0 * float(np.mean(mg["brem"][triggered] > 0)) if triggered.sum() else None
+
     return {
         "n": int(len(dut)),
         "n_triggered": int(triggered.sum()),
         "trigger_pct": 100.0 * float(triggered.mean()),
         "mpv_MeV": run_fluka.moyal_mpv(dut[triggered]),
         "mean_edep_MeV": float(dut.mean()),
-        # Not modelled: no user routine scores exit direction or secondary photons.
-        "theta_rms_mrad": None,
-        "brem_rate_pct": None,
+        "theta_rms_mrad": theta,
+        "brem_rate_pct": brem,
+        "n_angle": int(core.sum()),
         "dut": dut, "s1": s1, "s2": s2,
     }
 
@@ -173,8 +183,12 @@ def main():
             "delta_mpv_pct": pct(fl["mpv_MeV"], g4["mpv_MeV"]),
             "mean_geant4_MeV": g4["mean_edep_MeV"], "mean_fluka_MeV": fl["mean_edep_MeV"],
             "delta_mean_pct": pct(fl["mean_edep_MeV"], g4["mean_edep_MeV"]),
-            "theta_rms_geant4_mrad": g4["theta_rms_mrad"], "theta_rms_fluka_mrad": None,
-            "brem_geant4_pct": g4["brem_rate_pct"], "brem_fluka_pct": None,
+            "theta_rms_geant4_mrad": g4["theta_rms_mrad"],
+            "theta_rms_fluka_mrad": fl["theta_rms_mrad"],
+            "delta_theta_pct": pct(fl["theta_rms_mrad"], g4["theta_rms_mrad"]),
+            "brem_geant4_pct": g4["brem_rate_pct"], "brem_fluka_pct": fl["brem_rate_pct"],
+            "delta_brem_pct": pct(fl["brem_rate_pct"], g4["brem_rate_pct"]),
+            "n_angle_fluka": fl["n_angle"],
             "density_geant4_g_cm3": g4["density_g_cm3"],
         })
 
@@ -192,10 +206,15 @@ def main():
               f"{row['mean_fluka_MeV']:>9.4f}{row['delta_mean_pct']:>8.1f}")
 
     print()
-    print(f"{'material':<20}{'theta G4':>10}{'theta FL':>10}{'brem G4%':>10}{'brem FL%':>10}")
+    print(f"{'material':<20}{'theta G4':>10}{'theta FL':>10}{'dtheta%':>9}"
+          f"{'brem G4%':>10}{'brem FL%':>10}{'dbrem%':>9}")
     for row in rows:
-        print(f"{row['material']:<20}{row['theta_rms_geant4_mrad']:>10.3f}{'not scored':>11}"
-              f"{row['brem_geant4_pct']:>10.2f}{'not scored':>11}")
+        print(f"{row['material']:<20}{row['theta_rms_geant4_mrad']:>10.3f}"
+              f"{fmt(row['theta_rms_fluka_mrad']):>10}{fmt(row['delta_theta_pct'], '{:+.1f}'):>9}"
+              f"{row['brem_geant4_pct']:>10.2f}{fmt(row['brem_fluka_pct'], '{:.2f}'):>10}"
+              f"{fmt(row['delta_brem_pct'], '{:+.1f}'):>9}")
+    print("  theta: 98% core planar RMS over triggered events with both crossings;"
+          " brem: triggered-event fraction with a >1 MeV photon from the sample")
 
     flags = []
     for row in rows:
@@ -205,10 +224,13 @@ def main():
             if value is not None and abs(value) > limit:
                 flags.append(f"FLAG  {row['material']}: {label} {value:+.1f}% "
                              f"(threshold {limit:g}%)")
-    flags.append("FLAG  theta_RMS: FLUKA does not score exit angle (no mgdraw.f); "
-                 f"Geant4 only, {LIMITS['theta_pct']:g}% test cannot be run")
-    flags.append("FLAG  brem yield: FLUKA does not score secondary photons; "
-                 f"Geant4 only, {LIMITS['brem_pct']:g}% test cannot be run")
+    for row in rows:
+        for key, label, limit in (("delta_theta_pct", "theta_RMS", LIMITS["theta_pct"]),
+                                  ("delta_brem_pct", "brem yield", LIMITS["brem_pct"])):
+            value = row[key]
+            if value is not None and abs(value) > limit:
+                flags.append(f"FLAG  {row['material']}: {label} {value:+.1f}% "
+                             f"(threshold {limit:g}%)")
     print()
     print("\n".join(flags))
 

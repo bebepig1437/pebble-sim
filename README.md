@@ -189,10 +189,11 @@ conda run -n thin-scint python fluka/run_fluka.py --events 25000
 conda run -n thin-scint python fluka/compare_fluka.py
 ```
 
-The comparison flags any MPV or mean-energy disagreement above 5%. Metrics that
-FLUKA cannot produce in this model — the exit-angle RMS and the bremsstrahlung
-yield — are printed as `not scored` rather than estimated, because `EVENTBIN`
-gives neither per-primary exit direction nor secondary photons. See
+The comparison flags MPV or mean-energy disagreement above 5%, exit-angle
+disagreement above 7% and bremsstrahlung disagreement above 15%. The exit angle
+and the bremsstrahlung yield come from `fluka/mgdraw.f`, a user routine that
+`run_fluka.py` compiles and links for you: `EVENTBIN` gives neither, but the
+routine sees every boundary crossing and every secondary at creation. See
 [`fluka/README.md`](fluka/README.md) for the details, including the failure modes
 worth knowing about (`rfluka` exits 0 even when FLUKA aborts).
 

@@ -39,7 +39,8 @@ conda run -n thin-scint python fluka/compare_fluka.py
 ```
 
 Other switches: `--energy 1`, `--prod-cut 0.25`, `--defaults EM-CASCA`,
-`--skip-run`.
+`--skip-run`. The user routine is rebuilt automatically when `mgdraw.f` changes;
+its build products stay in `fluka/build/`, which is not tracked.
 
 Each configuration gets `fluka/run/<tag>/` with its input, FLUKA output and a
 formatted `EVENTBIN` file per detector. Run products are gitignored.
@@ -69,18 +70,39 @@ detector yields one number per event: the disc, S1 and S2. The trigger is then
 applied offline as `S1 > 0.05 MeV && S2 > 0.05 MeV`, matching
 `EventAction::EndOfEventAction` in `src/sim.cc`.
 
+`fluka/mgdraw.f` is a user routine that adds the two quantities `EVENTBIN`
+cannot give. `run_fluka.py` compiles it, links it into its own FLUKA executable
+and passes that to `rfluka -e`, so nothing has to be built by hand:
+
+- the direction cosines of the primary electron at every boundary crossing, so
+the entry and exit direction at the disc are known from the run itself and
+upstream beam divergence cancels in the difference;
+- the bremsstrahlung photons above 1 MeV created in each region, counted at
+interaction time with the same threshold as the Geant4 stepping action.
+
+The routine writes `C` and `G` lines keyed by primary number; `compare_fluka.py`
+attaches them to the matching `EVENTBIN` event, takes the sample region number
+from the `.out` file by name rather than from a constant, and applies the same
+estimators the Geant4 side uses: planar RMS over the 98% core for the angle,
+triggered-event fraction for the yield.
+
 `compare_fluka.py` recomputes both sides from the per-event files — Geant4 from
-`results/raw_csv/*.csv`, FLUKA from `EVENTBIN` — and flags any MPV or mean-energy
-disagreement above 5%. Run `run_pipeline.py` first so the Geant4 CSVs exist.
+`results/raw_csv/*.csv`, FLUKA from `EVENTBIN` and the routine's output — and
+flags MPV or mean-energy disagreement above 5%, exit-angle disagreement above
+7% and bremsstrahlung disagreement above 15%. Run `run_pipeline.py` first so the
+Geant4 CSVs exist.
 
 ## What is not modelled
 
-`EVENTBIN` gives neither a per-primary exit angle nor secondary photons, so the
-scattering-angle RMS and the bremsstrahlung yield cannot be compared; the
-comparison prints them as `not scored` instead of estimating them. Producing them
-would need a user routine (`mgdraw.f`) in the build. The lead-glass calorimeter
-is also absent from the FLUKA geometry, so any backscatter from it into the disc
-is untested, as is the silicon telescope's tracking response.
+The exit-angle comparison is a cross-check, not a validation. On the shipped
+configuration the two codes agree within 5% for the plastic reference and differ
+by 10–90% for the heavy samples: the multiple-scattering tails are where the
+codes disagree, and the 98% trim is sensitive to them. Do not quote the
+scattering comparison as agreement without looking at the flags first.
+
+The lead-glass calorimeter is absent from the FLUKA geometry, so any backscatter
+from it into the disc is untested, as is the silicon telescope's tracking
+response.
 
 ## Failure modes worth knowing
 
@@ -94,3 +116,10 @@ is untested, as is the silicon telescope's tracking response.
   fixed `%10.4f` used to round a 0.25 MeV production cut to 0.30 MeV.
 - `EMFCUT … PROD-CUT` applies to material 3 by default; name the DUT material
   explicitly (the generator does) or the card does nothing.
+- `USERDUMP` field 3 chooses which entries are called, and the manual's table
+  does not match this build: the value that claims to enable `BXDRAW` (3) never
+  calls it, while 2 does. The input asks for 2, which costs one empty `MGDRAW`
+  call per step.
+- `LTRACK` is the generation number (1 is the primary). `LLOUSE` is a user flag
+  and reads 0 for every track, so filtering on it keeps secondary electrons and
+  spoils the exit-angle sample.

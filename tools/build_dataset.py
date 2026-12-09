@@ -465,15 +465,27 @@ def write_summary(metrics: pd.DataFrame, meta: pd.DataFrame, samples: pd.DataFra
             lines.append(f"| {sub['label'].iloc[0]} | {cells} |")
         lines.append("")
 
+    def num(value, spec="{:.3f}"):
+        return "n/a" if pd.isna(value) else spec.format(value)
+
     if fluka is not None and len(fluka):
         lines += ["## FLUKA cross-check", "",
-                  "| Material | MPV Geant4 (MeV) | MPV FLUKA (MeV) | Δ | Trigger Geant4 (%) "
-                  "| Trigger FLUKA (%) |", "| :--- | :---: | :---: | :---: | :---: | :---: |"]
+                  "| Material | MPV Geant4 (MeV) | MPV FLUKA (MeV) | Δ MPV "
+                  "| θ G4 (mrad) | θ FLUKA (mrad) | Δ θ "
+                  "| Brem G4 (%) | Brem FLUKA (%) | Δ Brem "
+                  "| Trigger G4 (%) | Trigger FLUKA (%) |",
+                  "| :--- | :---: | :---: | :---: | :---: | :---: | :---: "
+                  "| :---: | :---: | :---: | :---: | :---: |"]
         for _, r in fluka.iterrows():
-            d = "n/a" if pd.isna(r.get("delta_mpv_pct")) else f"{r['delta_mpv_pct']:+.1f}%"
-            lines.append(f"| {r['material']} | {r['mpv_geant4_MeV']:.3f} "
-                         f"| {r['mpv_fluka_MeV']:.3f} | {d} "
-                         f"| {r['trig_geant4_pct']:.1f} | {r['trig_fluka_pct']:.1f} |")
+            lines.append(
+                f"| {r['material']} | {r['mpv_geant4_MeV']:.3f} "
+                f"| {r['mpv_fluka_MeV']:.3f} | {num(r.get('delta_mpv_pct'), '{:+.1f}%')} "
+                f"| {num(r.get('theta_rms_geant4_mrad'))} | {num(r.get('theta_rms_fluka_mrad'))} "
+                f"| {num(r.get('delta_theta_pct'), '{:+.1f}%')} "
+                f"| {num(r.get('brem_geant4_pct'), '{:.2f}')} "
+                f"| {num(r.get('brem_fluka_pct'), '{:.2f}')} "
+                f"| {num(r.get('delta_brem_pct'), '{:+.1f}%')} "
+                f"| {r['trig_geant4_pct']:.1f} | {r['trig_fluka_pct']:.1f} |")
         gaps = [c for c in fluka.columns if fluka[c].isna().all()]
         lines += [""]
         if gaps:
@@ -493,35 +505,47 @@ def write_summary(metrics: pd.DataFrame, meta: pd.DataFrame, samples: pd.DataFra
     lines.append("")
 
     # Explicit inventory of what the data cannot currently support.
-    gaps_lines = [
-        "## Open gaps in the data",
-        "",
-        "What this dataset does **not** yet support, and the smallest fix for each:",
-        "",
-    ]
+    items = []
     if fluka is not None and len(fluka):
         empty = [c for c in fluka.columns if fluka[c].isna().all()]
         if empty:
-            gaps_lines.append(
-                f"1. **FLUKA scattering and bremsstrahlung** — {', '.join(f'`{e}`' for e in empty)} "
+            items.append(
+                f"**FLUKA scattering and bremsstrahlung** — {', '.join(f'`{e}`' for e in empty)} "
                 "empty. Fix: export those two quantities from the FLUKA scoring and re-run "
                 "`fluka/compare_fluka.py`.")
-    gaps_lines += [
-        f"2. **Optical efficiency has no error bar** — one seeded photon transport per "
+        # The two columns are filled now, so say what they actually show.
+        for column, label, limit in (("delta_theta_pct", "exit-angle RMS", 7.0),
+                                     ("delta_brem_pct", "bremsstrahlung yield", 15.0)):
+            if column not in fluka.columns or fluka[column].isna().all():
+                continue
+            over = fluka[fluka[column].abs() > limit]
+            if len(over):
+                worst = over.loc[over[column].abs().idxmax()]
+                items.append(
+                    f"**FLUKA and Geant4 disagree on the {label}** — "
+                    f"{len(over)} of {len(fluka)} samples are more than {limit:g}% apart, "
+                    f"worst {worst['material']} at {worst[column]:+.1f}%. Fix: do not quote "
+                    "this comparison as agreement; find out whether the difference is the "
+                    "transport model or the 98%-core trim before using it.")
+    items += [
+        f"**Optical efficiency has no error bar** — one seeded photon transport per "
         f"(sample, thickness). Fix: repeat with several seeds and report the seed spread, "
         f"otherwise sub-5% efficiency differences between samples are not resolvable.",
-        f"3. **Statistical reach** — {int(meta['events'].min()):,} primaries per run, so the "
+        f"**Statistical reach** — {int(meta['events'].min()):,} primaries per run, so the "
         "Moyal errors are fit errors only. Fix: rerun without `--smoke-test` for the full "
         "event count.",
-        "4. **No systematics budget** — light yield, PDE, attenuation length and surface "
+        "**No systematics budget** — light yield, PDE, attenuation length and surface "
         "finish are fixed point values; only light yield is bracketed. Fix: a small parameter "
         "scan, or quote the bracket explicitly wherever the numbers are used.",
-        "5. **No digitization** — photoelectron counts are a linear estimate, with no SiPM "
+        "**No digitization** — photoelectron counts are a linear estimate, with no SiPM "
         "saturation, cross-talk, afterpulse or electronics threshold. Fix: only needed if "
         "these numbers are compared against measured spectra.",
-        "",
     ]
-    lines += gaps_lines
+    lines += ["## Open gaps in the data", "",
+              "What this dataset does **not** yet support, and the smallest fix for each:", ""]
+    for number, item in enumerate(items, 1):
+        lines.append(f"{number}. {item}")
+    lines.append("")
 
     failed = [c for c in checks if c["status"] == "FAIL"]
     lines += ["## Caveats", "",
