@@ -162,7 +162,19 @@ debugging one configuration:
 | `fluka/build_input.py` | Writes FLUKA inputs from the same config |
 | `fluka/run_fluka.py` | Runs `rfluka` and parses its per-event `EVENTBIN` output |
 | `fluka/compare_fluka.py` | Side-by-side FLUKA vs Geant4 comparison table and figure |
+| `tools/build_dataset.py` | Consolidates `results/` into a tidy, documented dataset bundle |
 | `results/` | Generated figures, per-job metrics and the summary table (gitignored) |
+
+## Consolidating the results
+
+`python tools/build_dataset.py` reads whatever is already in `results/` and
+writes a self-contained bundle to `results/dataset/`: `runs_tidy.csv` (one row
+per run and metric), `events.csv` (every simulated primary, tagged with its
+run), `samples.csv`, `fluka_crosscheck.csv`, plus `DATA_DICTIONARY.md`,
+`RESULTS_SUMMARY.md` and a `manifest.json` carrying row counts, checksums and
+provenance. It re-derives the trigger counts from the event files and refuses
+to report success if they disagree with `all_metrics.csv`. Nothing is
+re-simulated; no numbers are invented.
 
 ## FLUKA cross-check
 
