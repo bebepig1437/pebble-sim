@@ -276,14 +276,14 @@ def analyse(tag, directory, expected_events=None):
 
 
 def input_provenance(path):
-    """Read back DEFAULTS, the primary count and the cut from the input that ran.
+    """Read back DEFAULTS, primaries, the cut and the seed from the input that ran.
 
     Everything the report prints has to come from here rather than from this
     invocation's arguments: with --skip-run the two are different files.
     """
     if not path.exists():
         raise SystemExit(f"no input file at {path}")
-    defaults, events, cut_mev = None, None, None
+    defaults, events, cut_mev, seed = None, None, None, None
     for line in path.read_text().splitlines():
         if line.startswith("DEFAULTS"):
             defaults = line[70:].strip()
@@ -294,9 +294,18 @@ def input_provenance(path):
                 raise SystemExit(f"cannot read START from {path}") from exc
         elif line.startswith("EMFCUT"):
             cut_mev = abs(float(line[10:20])) * 1e3      # GeV -> MeV
+        elif line.startswith("RANDOMIZ"):
+            # WHAT(1) is the seed-file unit; the seed is WHAT(2). One field
+            # means the seed sits in the wrong place and was never used.
+            fields = line[10:].split()
+            if len(fields) > 1:
+                try:
+                    seed = int(float(fields[1]))
+                except ValueError:
+                    seed = None
     if events is None:
         raise SystemExit(f"no START card in {path}")
-    return defaults, events, cut_mev
+    return defaults, events, cut_mev, seed
 
 
 def geant4_reference(thickness, energy):
@@ -384,7 +393,7 @@ def main():
             raise SystemExit(f"{len(failed)} FLUKA run(s) failed: {', '.join(failed)}")
 
     # Report what actually produced the data, not what was asked for now.
-    defaults, events_in_input, cut_in_input = input_provenance(inputs[0])
+    defaults, events_in_input, cut_in_input, seed_in_input = input_provenance(inputs[0])
     print()
     print(f"{thickness:g} mm disc, {energy:g} GeV electrons")
     print(f"DEFAULTS: {defaults or 'unknown'}")
@@ -396,6 +405,11 @@ def main():
             print(f"  note: you passed --events {args.events}; the input says {events_in_input}")
     if cut_in_input is not None:
         print(f"production cut: {cut_in_input:g} MeV on the DUT material")
+    if seed_in_input is None:
+        print("random seed: none in RANDOMIZ WHAT(2); this input used FLUKA's "
+              "default sequence and cannot be reproduced")
+    else:
+        print(f"random seed: {seed_in_input}")
     if args.skip_run:
         print("(--skip-run: existing output reused, nothing regenerated)")
         if args.defaults and args.defaults.upper() != defaults:
