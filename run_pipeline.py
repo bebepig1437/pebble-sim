@@ -33,6 +33,10 @@ RESULTS_DIR = ROOT / "results"
 DATA_DIR = RESULTS_DIR / "raw_csv"
 BIN_PATH = BUILD_DIR / "thin_scint_sim"
 
+# Percentile that cuts the Rutherford tails before the planar RMS is taken.
+# The report quotes this number in words, so it lives here only.
+SCATTER_TRIM_PCT = 98.0
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -213,7 +217,7 @@ def fit_moyal_mpv(edep_MeV):
     return float(loc), float(scale), float(scale / np.sqrt(max(len(valid), 1)))
 
 
-def collect_metrics(cfg, jobs, optics, nom_E, nom_T):
+def collect_metrics(cfg, jobs, optics, nom_E, nom_T, n_photons):
     """Per-job physics metrics plus the nominal spectra used by the figures."""
     opt_cfg = cfg["optical_mc"]
     pde = opt_cfg["sipm_pde_450nm"]
@@ -231,8 +235,8 @@ def collect_metrics(cfg, jobs, optics, nom_E, nom_T):
         # (the regime the Highland formula describes).
         sx = trig["scatter_x_mrad"].to_numpy()
         sy = trig["scatter_y_mrad"].to_numpy()
-        core_x = sx[np.abs(sx) < np.percentile(np.abs(sx), 98.0)]
-        core_y = sy[np.abs(sy) < np.percentile(np.abs(sy), 98.0)]
+        core_x = sx[np.abs(sx) < np.percentile(np.abs(sx), SCATTER_TRIM_PCT)]
+        core_y = sy[np.abs(sy) < np.percentile(np.abs(sy), SCATTER_TRIM_PCT)]
 
         mat = materials[job.mat_id]
         eps_geo = optics[(job.mat_id, job.thickness)]
@@ -250,6 +254,8 @@ def collect_metrics(cfg, jobs, optics, nom_E, nom_T):
             "moyal_scale": scale,
             "mpv_err_MeV": mpv_err,
             "eps_geo_pct": 100.0 * eps_geo,
+            # Photon count behind eps_geo; the report checks it against the config.
+            "n_photons_optics": n_photons,
             "n_pe_nom": mpv * mat["light_yield_nominal"] * eps_geo * pde,
             "n_pe_min": mpv * mat["light_yield_min"] * eps_geo * pde,
             "n_pe_max": mpv * mat["light_yield_max"] * eps_geo * pde,
@@ -512,7 +518,7 @@ def main():
 
     print("[4/4] Generating 300-DPI figures and summary_table.md...")
     plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.25})
-    summary, nominal = collect_metrics(cfg, jobs, optics, nom_E, nom_T)
+    summary, nominal = collect_metrics(cfg, jobs, optics, nom_E, nom_T, n_photons)
     summary.to_csv(RESULTS_DIR / "all_metrics.csv", index=False)
 
     plot_setup_3d(cfg)
