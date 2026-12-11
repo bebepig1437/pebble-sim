@@ -163,6 +163,7 @@ debugging one configuration:
 | `fluka/run_fluka.py` | Runs `rfluka` and parses its per-event `EVENTBIN` output |
 | `fluka/compare_fluka.py` | Side-by-side FLUKA vs Geant4 comparison table and figure |
 | `tools/build_dataset.py` | Consolidates `results/` into a tidy, documented dataset bundle |
+| `tools/build_report.py` | Builds one shareable PDF report and a headline CSV from `results/` |
 | `results/` | Generated figures, per-job metrics and the summary table (gitignored) |
 
 ## Consolidating the results
@@ -175,6 +176,21 @@ run), `samples.csv`, `fluka_crosscheck.csv`, plus `DATA_DICTIONARY.md`,
 provenance. It re-derives the trigger counts from the event files and refuses
 to report success if they disagree with `all_metrics.csv`. Nothing is
 re-simulated; no numbers are invented.
+
+## Sharing the results
+
+`python tools/build_report.py` reads the same files and writes
+`results/<project>_report.pdf` (the name comes from `project.name` in the
+config), a report with the headline table, the figures, the FLUKA cross-check
+and the open gaps, plus `results/<project>_headline.csv` for anyone who wants
+the table in a spreadsheet.
+The PDF is the file to send; the CSVs in `results/dataset/` are the readable
+backup for whoever repeats the analysis. Both outputs come from the files on
+disk, so regenerate them after a run instead of editing them by hand. The
+script stops with an error instead of drawing a stale page: the nominal point
+must come from the config and exist in the metrics table, the photon count behind
+the optical efficiency must equal `optical_mc.n_photons` in the config, and
+`results/` must not be newer than the dataset build it is checked against.
 
 ## FLUKA cross-check
 
