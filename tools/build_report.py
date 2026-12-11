@@ -71,7 +71,7 @@ ACCENT = "#0f766e"
 
 # Same thresholds as LIMITS in fluka/compare_fluka.py: the gap it flags is the
 # gap this report calls a disagreement.
-LIMITS = {"theta_pct": 7.0, "brem_pct": 15.0}
+LIMITS = {"mpv_pct": 5.0, "theta_pct": 7.0, "brem_pct": 15.0}
 
 PAGES = 4
 
@@ -374,30 +374,47 @@ def fluka_lines(fluka: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
         hits = fluka[fluka[col].abs() > limit]
         return len(hits), float(hits[col].abs().max()) if len(hits) else 0.0
 
+    n_mpv, _ = over("delta_mpv_pct", LIMITS["mpv_pct"])
     n_theta, worst_theta = over("delta_theta_pct", LIMITS["theta_pct"])
     n_brem, worst_brem = over("delta_brem_pct", LIMITS["brem_pct"])
 
-    agree = [
-        f"•  Energy deposit: worst case {worst_mpv:.0f}% apart, "
-        f"FLUKA {'consistently lower' if lower else 'not consistently lower'}.",
-        f"•  Trigger rate: within {trig:.1f} points on all {n} samples.",
-    ]
-    disagree = [
-        f"•  Scattering angle: {n_theta} of {n} samples more than "
-        f"{LIMITS['theta_pct']:.0f}% apart, worst {worst_theta:+.0f}%.",
-        f"•  Bremsstrahlung yield: {n_brem} of {n} samples more than "
-        f"{LIMITS['brem_pct']:.0f}% apart, worst {worst_brem:+.0f}%.",
-        "•  Cause not isolated yet: transport model, or the "
-        f"{SCATTER_TRIM_PCT:g}%-core trim on the Geant4 side.",
-    ]
+    # The deposit is called agreement only when it sits inside the same 5% flag
+    # fluka/compare_fluka.py prints, so a page cannot praise a gap it flags.
+    deposit = (f"•  Energy deposit: worst {worst_mpv:.0f}% apart, FLUKA "
+               f"{'consistently lower' if lower else 'not consistently lower'}")
+    deposit += (f"; {n_mpv} of {n} outside the {LIMITS['mpv_pct']:.0f}% flag."
+                if n_mpv else ".")
+    theta_line = (f"•  Scattering angle: {n_theta} of {n} samples more than "
+                  f"{LIMITS['theta_pct']:.0f}% apart, worst {worst_theta:+.0f}%."
+                  if n_theta else
+                  f"•  Scattering angle: all {n} samples within {LIMITS['theta_pct']:.0f}%.")
+    brem_line = (f"•  Bremsstrahlung yield: {n_brem} of {n} samples more than "
+                 f"{LIMITS['brem_pct']:.0f}% apart, worst {worst_brem:+.0f}%."
+                 if n_brem else
+                 f"•  Bremsstrahlung yield: all {n} samples within {LIMITS['brem_pct']:.0f}%.")
 
-    if n_theta == 0 and n_brem == 0:
-        gaps = [f"5.  Scattering and bremsstrahlung both sit inside the cross-check limits "
-                f"({LIMITS['theta_pct']:.0f}% and {LIMITS['brem_pct']:.0f}%)."]
+    agree = ([] if n_mpv else [deposit]) + ([] if n_theta else [theta_line]) \
+        + ([] if n_brem else [brem_line]) + [
+            f"•  Trigger rate: within {trig:.1f} points on all {n} samples."]
+    disagree = ([deposit] if n_mpv else []) + ([theta_line] if n_theta else []) \
+        + ([brem_line] if n_brem else [])
+    if n_mpv or n_theta or n_brem:
+        disagree.append("•  Cause not isolated yet: transport model, or the "
+                        f"{SCATTER_TRIM_PCT:g}%-core trim on the Geant4 side.")
+
+    if n_mpv == 0 and n_theta == 0 and n_brem == 0:
+        gaps = [f"5.  Energy deposit, scattering and bremsstrahlung all sit inside the "
+                f"cross-check limits ({LIMITS['mpv_pct']:.0f}%, "
+                f"{LIMITS['theta_pct']:.0f}% and {LIMITS['brem_pct']:.0f}%)."]
     else:
-        gaps = [f"5.  Scattering and bremsstrahlung are not validated by the cross-check "
-                f"({n_theta} and {n_brem} of {n} samples outside the "
-                f"{LIMITS['theta_pct']:.0f}% and {LIMITS['brem_pct']:.0f}% limits)."]
+        parts = []
+        if n_mpv:
+            parts.append(f"energy deposit {n_mpv} of {n} ({LIMITS['mpv_pct']:.0f}%)")
+        if n_theta:
+            parts.append(f"scattering {n_theta} of {n} ({LIMITS['theta_pct']:.0f}%)")
+        if n_brem:
+            parts.append(f"bremsstrahlung {n_brem} of {n} ({LIMITS['brem_pct']:.0f}%)")
+        gaps = ["5.  Outside the cross-check limits: " + "; ".join(parts) + "."]
     return agree, disagree, gaps
 
 
@@ -607,10 +624,12 @@ def build() -> int:
         y = para(fig, y, f"{manifest.get('validation', {}).get('passed', 'n/a')} checks passed, "
                          f"{len(manifest.get('validation', {}).get('failed', []))} failed on the "
                          f"dataset this report was built from ({built} UTC).")
-        para(fig, y - 0.002,
-             f"{(DATASET / 'events.csv').relative_to(ROOT)} is the ground truth; every table here "
-             "is derived from it, and the dataset hashes and trigger counts were verified "
-             "before this page was drawn.", chars=96)
+        y_end = para(fig, y - 0.002,
+                     f"{(DATASET / 'events.csv').relative_to(ROOT)} is the ground truth; every "
+                     "table here is derived from it, and the dataset hashes and trigger counts "
+                     "were verified before this page was drawn.", chars=96)
+        if y_end < 0.055:
+            raise SystemExit("Page 4 text reaches the footer; shorten a bullet before shipping.")
 
         footer(fig, 4, f"generated by {Path(__file__).relative_to(ROOT)} from results/ on disk")
         pdf.savefig(fig)
