@@ -583,7 +583,7 @@ def build() -> int:
         # ---------------- page 4: cross-check + gaps ----------------
         fig = page("FLUKA cross-check and open gaps")
         y = para(fig, 0.900,
-                 "A second, independent code (FLUKA) runs the same geometry with "
+                 "A second, independent code (FLUKA) runs the same disc, paddles and beam with "
                  f"{fluka_primaries} primaries per sample. Agreement is the check. A "
                  "difference is a finding, not something to hide.", size=9.0)
 

@@ -164,15 +164,16 @@ def main():
 
     # A run whose RANDOMIZ card has no WHAT(2) used FLUKA's default sequence and
     # cannot be reproduced from its own input, so the comparison would not be a
-    # check anyone can repeat.
-    first_tag = tag_for(order[0], args.thickness, args.energy)
-    _defs, _events, _cut, seed_used = run_fluka.input_provenance(
-        FLUKA_DIR / "run" / first_tag / f"{first_tag}.inp")
-    if not seed_used:
-        raise SystemExit(
-            f"RANDOMIZ in {first_tag}.inp has no seed in WHAT(2); that run used "
-            "FLUKA's default sequence. Re-run fluka/run_fluka.py, which now writes "
-            "WHAT(1)=1.0 and WHAT(2)=the seed.")
+    # check anyone can repeat. Every material is checked, not just the first.
+    for mat_id in order:
+        tag = tag_for(mat_id, args.thickness, args.energy)
+        _defs, _events, _cut, seed_used = run_fluka.input_provenance(
+            FLUKA_DIR / "run" / tag / f"{tag}.inp")
+        if not seed_used:
+            raise SystemExit(
+                f"RANDOMIZ in {tag}.inp has no seed in WHAT(2); that run used "
+                "FLUKA's default sequence. Re-run fluka/run_fluka.py, which now writes "
+                "WHAT(1)=1.0 and WHAT(2)=the seed.")
 
     rows, raw = [], {}
     for mat_id in order:
