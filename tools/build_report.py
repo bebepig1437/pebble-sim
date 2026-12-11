@@ -214,6 +214,16 @@ def check_dataset(metrics: pd.DataFrame, cfg: dict, config_name: str) -> tuple[d
                          f"all_metrics.csv holds {len(metrics)}. Rebuild the dataset.")
 
     fluka = pd.read_csv(DATASET / "fluka_crosscheck.csv")
+    # A table built at another thickness or energy would be presented as the
+    # nominal cross-check, so the working point is checked, not assumed.
+    for col, want, label in (
+            ("thickness_mm", cfg["geometry"]["nominal_thickness_mm"], "thickness"),
+            ("energy_GeV", cfg["beam"]["nominal_energy_GeV"], "energy")):
+        if col in fluka.columns and not np.allclose(fluka[col].to_numpy(dtype=float), want):
+            got = sorted({float(v) for v in fluka[col]})
+            raise SystemExit(f"The FLUKA table is for {label} {got}, not the nominal "
+                             f"{want:g}. Run fluka/compare_fluka.py at the nominal point, "
+                             "then rebuild the dataset.")
     source_path = RESULTS / "fluka_crosscheck_table.csv"
     if source_path.exists():
         source = pd.read_csv(source_path)
@@ -650,4 +660,11 @@ def build() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(build())
+    try:
+        sys.exit(build())
+    except SystemExit as exc:
+        # A guard that fires inside PdfPages still leaves a partial file behind.
+        out = RESULTS / "PEBBLE_report.pdf"
+        if exc.code not in (0, None) and out.exists() and count_pages(out) != PAGES:
+            out.unlink()
+        raise

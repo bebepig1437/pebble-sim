@@ -165,10 +165,12 @@ def main():
     # A run whose RANDOMIZ card has no WHAT(2) used FLUKA's default sequence and
     # cannot be reproduced from its own input, so the comparison would not be a
     # check anyone can repeat. Every material is checked, not just the first.
+    expected = {}
     for mat_id in order:
         tag = tag_for(mat_id, args.thickness, args.energy)
         _defs, _events, _cut, seed_used = run_fluka.input_provenance(
             FLUKA_DIR / "run" / tag / f"{tag}.inp")
+        expected[mat_id] = _events
         if not seed_used:
             raise SystemExit(
                 f"RANDOMIZ in {tag}.inp has no seed in WHAT(2); that run used "
@@ -189,6 +191,7 @@ def main():
         rows.append({
             "material": mat_id,
             "fluka_name": bi.fluka_name(mats[mat_id]),
+            "thickness_mm": args.thickness, "energy_GeV": args.energy,
             "n_geant4": g4["n"], "n_fluka": fl["n"],
             "trig_geant4_pct": g4["trigger_pct"], "trig_fluka_pct": fl["trigger_pct"],
             "mpv_geant4_MeV": g4["mpv_MeV"], "mpv_fluka_MeV": fl["mpv_MeV"],
@@ -246,6 +249,16 @@ def main():
                              f"(threshold {limit:g}%)")
     print()
     print("\n".join(flags))
+
+    # A run killed before its last event still has three equal-length files, so
+    # compare the count with the START card and say so instead of passing it off.
+    short = [(row["material"], row["n_fluka"], expected[row["material"]])
+             for row in rows if row["n_fluka"] < expected[row["material"]]]
+    if short:
+        print()
+        for name, got, want in short:
+            print(f"WARN  {name}: {got:,} events in the FLUKA output, {want:,} in START; "
+                  "the run was cut short.")
 
     # Densities: what FLUKA printed, what the input asked for, what Geant4 used.
     tag_ej = tag_for(order[0], args.thickness, args.energy)
