@@ -327,7 +327,10 @@ def build(cfg, mat, thickness_mm, energy_GeV, events, seed, prod_cut_MeV=None,
         card("EVENTBIN", [-pad, -pad, PADDLE_Z_MM[0] / 10 - pad, 1.0, 1.0, 1.0], "&"),
         card("EVENTBIN", [10.0, "ENERGY", 54.0, pad, pad, PADDLE_Z_MM[1] / 10 + pad], "S2SCORE"),
         card("EVENTBIN", [-pad, -pad, PADDLE_Z_MM[1] / 10 - pad, 1.0, 1.0, 1.0], "&"),
-        card("RANDOMIZ", [float(seed)]),
+        # WHAT(1) is the logical unit of the seed file and must be 1.0; the seed
+        # itself is WHAT(2). A seed in WHAT(1) never reaches the generator, so
+        # the input cannot reproduce its own run.
+        card("RANDOMIZ", [1.0, float(seed)]),
         # WHAT(1)>=100 activates MGDRAW; WHAT(2) is unused because mgdraw.f
         # opens its own file; WHAT(4)=1 adds the USDRAW call that counts
         # bremsstrahlung secondaries at creation.
