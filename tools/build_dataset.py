@@ -202,6 +202,16 @@ def validate(metrics: pd.DataFrame, meta: pd.DataFrame, events: pd.DataFrame,
     # FLUKA cross-check gaps are reported, never silently dropped.
     fluka_path = RESULTS / "fluka_crosscheck_table.csv"
     if fluka_path.exists():
+        # A table older than the FLUKA output it summarises would publish a
+        # superseded sample while every other check still passes.
+        outputs = list((ROOT / "fluka" / "run").glob("*/*001_fort.52"))
+        if outputs:
+            newest = max(outputs, key=lambda p: p.stat().st_mtime)
+            if newest.stat().st_mtime > fluka_path.stat().st_mtime + 5:
+                raise SystemExit(
+                    f"{fluka_path.name} is older than {newest.relative_to(ROOT)}; "
+                    "the report would show a superseded FLUKA run. Run "
+                    "fluka/compare_fluka.py, then this script.")
         fl = pd.read_csv(fluka_path)
         empty = [c for c in fl.columns if fl[c].isna().all()]
         checks.append({
