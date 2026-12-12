@@ -185,13 +185,19 @@ def element_cards(elements):
 
 
 def compound_cards(name, density, fractions):
-    """MATERIAL + COMPOUND cards: three (fraction, element) pairs per card."""
+    """MATERIAL + COMPOUND cards: three (fraction, element) pairs per card.
+
+    COMPOUND reads a positive content as an atom content and only a negative
+    one as a mass fraction, so the mass fractions from `material_definition`
+    are written with their sign flipped. Positive values gave the heavy
+    samples roughly three times their real bismuth mass.
+    """
     pairs = sorted(fractions.items(), key=lambda kv: -kv[1])
     cards = [card("MATERIAL", [0.0, None, density], name)]
     for i in range(0, len(pairs), 3):
         values = []
         for element, frac in pairs[i:i + 3]:
-            values += [frac, fluka_element(element)[2]]
+            values += [-abs(frac), fluka_element(element)[2]]
         cards.append(card("COMPOUND", values, name))
     return cards
 
