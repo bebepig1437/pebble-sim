@@ -139,6 +139,11 @@ def nominal_point(cfg: dict, metrics: pd.DataFrame) -> tuple[float, float, pd.Da
         raise SystemExit("More than one row per sample at the nominal point: "
                          f"{dupes}.")
 
+    for column in ("mpv_lo_MeV", "mpv_hi_MeV", "eps_geo_sd_pct"):
+        if column not in rows.columns:
+            raise SystemExit(f"all_metrics.csv has no {column} column, so the quoted "
+                             "intervals would be guesses. Run python run_pipeline.py again.")
+
     for m in materials:
         for key in ("light_yield_min", "light_yield_max"):
             if key not in m:
@@ -465,8 +470,11 @@ def build() -> int:
         "density_g_cm3": nom["density_g_cm3"].round(3).to_numpy(),
         "t_over_X0_pct": nom["x_over_X0_pct"].round(2).to_numpy(),
         "mpv_edep_MeV": nom["mpv_MeV"].round(3).to_numpy(),
+        "mpv_lo_MeV": nom["mpv_lo_MeV"].round(3).to_numpy(),
+        "mpv_hi_MeV": nom["mpv_hi_MeV"].round(3).to_numpy(),
         "mpv_err_MeV": nom["mpv_err_MeV"].round(4).to_numpy(),
         "optical_eff_pct": nom["eps_geo_pct"].round(1).to_numpy(),
+        "optical_eff_sd_pct": nom["eps_geo_sd_pct"].round(1).to_numpy(),
         "sipm_pe_nominal": nom["n_pe_nom"].round(0).astype(int).to_numpy(),
         "sipm_pe_low": nom["n_pe_min"].round(0).astype(int).to_numpy(),
         "sipm_pe_high": nom["n_pe_max"].round(0).astype(int).to_numpy(),
@@ -529,16 +537,16 @@ def build() -> int:
         rows = [[
             r["sample"],
             f"{r['t_over_X0_pct']:.2f}",
-            f"{r['mpv_edep_MeV']:.3f}",
-            f"{r['optical_eff_pct']:.1f}",
+            f"{r['mpv_edep_MeV']:.3f} ({r['mpv_lo_MeV']:.3f}–{r['mpv_hi_MeV']:.3f})",
+            f"{r['optical_eff_pct']:.1f} ± {r['optical_eff_sd_pct']:.1f}",
             f"{r['sipm_pe_nominal']} ({r['sipm_pe_low']}–{r['sipm_pe_high']})",
             f"{r['theta_rms_mrad']:.2f} / {r['highland_mrad']:.2f}",
             f"{r['brem_pct']:.1f}",
         ] for _, r in headline.iterrows()]
         y = table(fig, y - 0.006, rows,
-                  ["Sample", "t/X0 (%)", "ΔE MPV (MeV)", "ε_geo (%)", "SiPM p.e.",
+                  ["Sample", "t/X0 (%)", "ΔE MPV (MeV) [95% CI]", "ε_geo (%)", "SiPM p.e.",
                    "θ RMS G4/Hill", "Brem (%)"],
-                  [0.230, 0.100, 0.130, 0.100, 0.160, 0.185, 0.095], size=8.6)
+                  [0.200, 0.090, 0.200, 0.110, 0.150, 0.165, 0.085], size=8.6)
         fig.text(X, y, "θ in mrad (Geant4 / Highland); bremsstrahlung as % of triggered events.",
                  fontsize=7.5, color=MUTED, va="top")
         y -= 0.020
@@ -560,10 +568,12 @@ def build() -> int:
                      + (f" (lowest recorded photon energy {brem_min:.2f} MeV)"
                         if brem_min is not None else ""))
         block(fig, y, [
-            "ΔE MPV — most-probable energy deposit in the sample (Moyal fit; error is fit error only).",
-            f"ε_geo — share of generated photons that reach the readout face; "
+            "ΔE MPV — most-probable energy deposit in the sample (Moyal fit; the bracket "
+            "is a bootstrap 95% interval over triggered events).",
+            f"ε_geo — share of generated photons that reach the readout face; mean over "
             f"{count_word(runs_per_sample)} "
-            f"{'value' if runs_per_sample == 1 else 'values'} per sample, no error bar.",
+            f"{'value' if runs_per_sample == 1 else 'values'} per sample, with the "
+            "seed-to-seed spread.",
             f"θ RMS — planar scattering angle of the triggered core, trimmed at "
             f"{SCATTER_TRIM_PCT:g}%; Highland is the analytic prediction.",
             f"Brem — share of triggered events with {brem_note}.",

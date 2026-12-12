@@ -37,6 +37,20 @@ BIN_PATH = BUILD_DIR / "thin_scint_sim"
 # The report quotes this number in words, so it lives here only.
 SCATTER_TRIM_PCT = 98.0
 
+# Energy-loss fit window. The lower bound is absolute, not a percentage, so the
+# generated summary describes this floor and the upper trim, not "the lowest 1%".
+FIT_LOWER_MEV = 0.01
+FIT_UPPER_PCT = 98.5
+
+# The quoted error on the MPV is a bootstrap interval on the mode; scale/sqrt(N)
+# is kept only as a fit diagnostic because it is not a standard error.
+BOOTSTRAP_RESAMPLES = 1000
+BOOTSTRAP_CI_PCT = 95.0
+
+# Independent photon streams per (sample, thickness). The spread between them is
+# the only honest uncertainty on the collection efficiency.
+OPTICS_SEEDS = 5
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -202,6 +216,29 @@ def optical_efficiency(cfg, thickness, rindex, abs_mm, scat_mm, n_photons, seed)
     )
 
 
+def optical_efficiency_spread(cfg, thickness, rindex, abs_mm, scat_mm, n_photons, seed):
+    """Collection efficiency as (mean, spread) over OPTICS_SEEDS photon streams."""
+    values = [optical_efficiency(cfg, thickness, rindex, abs_mm, scat_mm, n_photons, seed + k)
+              for k in range(OPTICS_SEEDS)]
+    spread = float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
+    return float(np.mean(values)), spread
+
+
+def closest_clear_sample(cfg, mie_ctrl):
+    """The sample whose optics most resemble the hazy control.
+
+    Only used when `mie_control.compare_material` is unset, so the hazy-vs-clear
+    sentence always pairs the control with a sample that differs mainly in
+    scattering length instead of with whichever entry happens to be last.
+    """
+    def distance(mat):
+        return (abs(mat["rindex"] - mie_ctrl["rindex"])
+                + abs(mat["abs_length_mm"] - mie_ctrl["abs_length_mm"])
+                / max(mie_ctrl["abs_length_mm"], 1.0))
+
+    return min(cfg["materials"], key=distance)
+
+
 def highland_mrad(energy_GeV, x_over_X0):
     """PDG Highland formula for the planar RMS scattering angle [mrad]."""
     if x_over_X0 <= 0:
@@ -211,13 +248,34 @@ def highland_mrad(energy_GeV, x_over_X0):
 
 
 def fit_moyal_mpv(edep_MeV):
-    """Fit the Landau-approximating Moyal distribution; its loc parameter is the mode."""
-    valid = edep_MeV[(edep_MeV > 0.01) & (edep_MeV < np.percentile(edep_MeV, 98.5))]
+    """Moyal mode of the energy-loss spectrum, with a bootstrap 95% interval.
+
+    The Moyal distribution approximates the Landau core; its location parameter
+    estimates the most-probable energy deposit. A bootstrap over triggered
+    events is the interval the paper quotes, because the fit has no usable
+    analytic standard error on its location parameter.
+    """
+    edep_MeV = np.asarray(edep_MeV, dtype=float)
+    valid = edep_MeV[(edep_MeV > FIT_LOWER_MEV) &
+                     (edep_MeV < np.percentile(edep_MeV, FIT_UPPER_PCT))]
+    if valid.size < 20:
+        raise SystemExit(f"Moyal fit needs at least 20 events in the window, got {valid.size}")
+
     loc, scale = moyal.fit(valid)
-    return float(loc), float(scale), float(scale / np.sqrt(max(len(valid), 1)))
+    rng = np.random.default_rng(0)
+    draws = rng.integers(0, valid.size, size=(BOOTSTRAP_RESAMPLES, valid.size))
+    modes = np.array([moyal.fit(valid[index])[0] for index in draws])
+    lo, hi = np.percentile(modes, [50.0 - BOOTSTRAP_CI_PCT / 2.0, 50.0 + BOOTSTRAP_CI_PCT / 2.0])
+    return {
+        "mpv_MeV": float(loc),
+        "mpv_lo_MeV": float(lo),
+        "mpv_hi_MeV": float(hi),
+        "moyal_scale": float(scale),
+        "mpv_fit_err_MeV": float(scale / np.sqrt(valid.size)),
+    }
 
 
-def collect_metrics(cfg, jobs, optics, nom_E, nom_T, n_photons):
+def collect_metrics(cfg, jobs, optics, optics_sd, nom_E, nom_T, n_photons):
     """Per-job physics metrics plus the nominal spectra used by the figures."""
     opt_cfg = cfg["optical_mc"]
     pde = opt_cfg["sipm_pde_450nm"]
@@ -229,7 +287,8 @@ def collect_metrics(cfg, jobs, optics, nom_E, nom_T, n_photons):
             raise SystemExit(f"Missing {job.out_csv}; run without --skip-geant4 first.")
         meta = json.loads(Path(f"{job.out_csv}.meta.json").read_text())
         trig = pd.read_csv(job.out_csv).query("triggered == 1")
-        mpv, scale, mpv_err = fit_moyal_mpv(trig["edep_DUT_MeV"].to_numpy())
+        fit = fit_moyal_mpv(trig["edep_DUT_MeV"].to_numpy())
+        mpv = fit["mpv_MeV"]
 
         # Planar RMS, trimmed at the 98% core to suppress hard Rutherford tails
         # (the regime the Highland formula describes).
@@ -240,6 +299,7 @@ def collect_metrics(cfg, jobs, optics, nom_E, nom_T, n_photons):
 
         mat = materials[job.mat_id]
         eps_geo = optics[(job.mat_id, job.thickness)]
+        eps_sd = optics_sd[(job.mat_id, job.thickness)]
         rows.append({
             "mat_id": job.mat_id,
             "label": mat["label"],
@@ -251,9 +311,13 @@ def collect_metrics(cfg, jobs, optics, nom_E, nom_T, n_photons):
             "radlen_mm": meta["radlen_mm"],
             "x_over_X0_pct": 100.0 * meta["x_over_X0"],
             "mpv_MeV": mpv,
-            "moyal_scale": scale,
-            "mpv_err_MeV": mpv_err,
+            "mpv_lo_MeV": fit["mpv_lo_MeV"],
+            "mpv_hi_MeV": fit["mpv_hi_MeV"],
+            "moyal_scale": fit["moyal_scale"],
+            "mpv_err_MeV": fit["mpv_fit_err_MeV"],
             "eps_geo_pct": 100.0 * eps_geo,
+            "eps_geo_sd_pct": 100.0 * eps_sd,
+            "eps_geo_seeds": OPTICS_SEEDS,
             # Photon count behind eps_geo; the report checks it against the config.
             "n_photons_optics": n_photons,
             "n_pe_nom": mpv * mat["light_yield_nominal"] * eps_geo * pde,
@@ -368,7 +432,7 @@ def plot_energy_deposition(summary, nominal, cfg, energy, thickness):
     plt.close()
 
 
-def plot_sipm_yield(summary, optics, mie_eps, cfg, energy, thickness):
+def plot_sipm_yield(summary, optics, optics_sd, mie_eps, mie_sd, cfg, energy, thickness):
     """SiPM photoelectron yield vs. thickness, and Rayleigh vs. Mie collection."""
     opt_cfg = cfg["optical_mc"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.8), dpi=300,
@@ -382,7 +446,7 @@ def plot_sipm_yield(summary, optics, mie_eps, cfg, energy, thickness):
         ax1.fill_between(sub["thickness_mm"], sub["n_pe_min"], sub["n_pe_max"],
                          color=mat["color"], alpha=0.16)
     ax1.axhline(opt_cfg["trigger_threshold_pe"], color="#DC2626", linestyle="--", linewidth=1.5,
-                label=f"Clean Trigger Floor ({opt_cfg['trigger_threshold_pe']:.0f} p.e.)")
+                label=f"Control Threshold ({opt_cfg['trigger_threshold_pe']:.0f} p.e., not a measured limit)")
     ax1.set_xticks(cfg["geometry"]["thickness_scan_mm"])
     ax1.set_xlabel("DUT Disc Thickness [mm]")
     ax1.set_ylabel("Expected SiPM Signal [Photoelectrons / e⁻]")
@@ -394,17 +458,20 @@ def plot_sipm_yield(summary, optics, mie_eps, cfg, energy, thickness):
         text = text.split(" (")[0]
         return text.replace(" ", "\n", 1) if len(text) > 12 else text
 
-    bars = [("Hazy\ncontrol", mie_eps, "#94A3B8")]
-    bars += [(short_label(mat["label"]), optics[(mat["id"], thickness)], mat["color"])
+    bars = [("Hazy\ncontrol", mie_eps, mie_sd, "#94A3B8")]
+    bars += [(short_label(mat["label"]), optics[(mat["id"], thickness)],
+              optics_sd[(mat["id"], thickness)], mat["color"])
              for mat in cfg["materials"]]
     rects = ax2.bar([b[0] for b in bars], [100.0 * b[1] for b in bars],
-                    color=[b[2] for b in bars], edgecolor="k", linewidth=0.6)
-    for rect, (_, eps, _) in zip(rects, bars):
+                    yerr=[100.0 * b[2] for b in bars], capsize=3,
+                    color=[b[3] for b in bars], edgecolor="k", linewidth=0.6)
+    for rect, (_, eps, _sd, _color) in zip(rects, bars):
         ax2.text(rect.get_x() + rect.get_width() / 2, 100.0 * eps + 0.5, f"{100.0 * eps:.1f}%",
                  ha="center", va="bottom", fontsize=8.5, weight="bold")
     ax2.set_ylabel("Optical Collection Efficiency ε_geo [%]")
     ax2.set_title(f"Optical Collection $\\epsilon_{{\\text{{geo}}}}$\n"
-                  f"({thickness:.0f} mm Disc → 3×3 mm² SiPM)", weight="bold", fontsize=11)
+                  f"({thickness:.0f} mm Disc → 3×3 mm² SiPM, {OPTICS_SEEDS} seeds)",
+                  weight="bold", fontsize=11)
     ax2.tick_params(axis="x", labelsize=8, labelrotation=25)
 
     fig.tight_layout()
@@ -441,33 +508,40 @@ def plot_scattering(summary, cfg, thickness):
     plt.close()
 
 
-def write_summary_table(summary, optics, mie_eps, mie_ctrl, cfg, energy, thickness):
+def write_summary_table(summary, optics, optics_sd, mie_eps, mie_sd, mie_ctrl, cfg, energy, thickness):
     """Proposal-ready Markdown benchmark table for the nominal configuration."""
     nominal = summary[(summary["thickness_mm"] == thickness) & (summary["energy_GeV"] == energy)]
     lines = [
         f"# {cfg['project']['name']} Simulation Summary ({cfg['project']['facility']}, "
         f"{energy:.0f} GeV {cfg['project']['particle']}, {thickness:.0f} mm Disc)\n",
-        "| Material | Density (g/cm³) | $X_0$ (mm) | $x/X_0$ (%) | Landau MPV ΔE (MeV) "
-        "| Optical $\\epsilon_{\\text{geo}}$ (%) | Expected SiPM Yield (p.e.) "
+        "| Material | Density (g/cm³) | $X_0$ (mm) | $x/X_0$ (%) | Landau MPV ΔE (MeV), 95% CI "
+        "| Optical $\\epsilon_{\\text{geo}}$ (%) "
+        "| Expected SiPM Yield (p.e.) "
         "| Geant4 $\\theta_{\\text{RMS}}$ (mrad) | Highland $\\theta_0$ (mrad) | Brem γ >1 MeV (%) |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for _, r in nominal.iterrows():
         lines.append(
             f"| {r['label']} | {r['density_g_cm3']:.2f} | {r['radlen_mm']:.1f} | {r['x_over_X0_pct']:.2f}% "
-            f"| {r['mpv_MeV']:.3f} ± {r['mpv_err_MeV']:.3f} | {r['eps_geo_pct']:.1f}% "
+            f"| {r['mpv_MeV']:.3f} ({r['mpv_lo_MeV']:.3f}–{r['mpv_hi_MeV']:.3f}) "
+            f"| {r['eps_geo_pct']:.1f} ± {r['eps_geo_sd_pct']:.1f} "
             f"| **{r['n_pe_nom']:.0f}** ({r['n_pe_min']:.0f}–{r['n_pe_max']:.0f}) "
             f"| {r['rms_scatter_mrad']:.2f} | {r['highland_mrad']:.2f} | {r['brem_rate_pct']:.2f}% |"
         )
 
-    compare_id = mie_ctrl.get("compare_material", cfg["materials"][-1]["id"])
+    compare_id = mie_ctrl.get("compare_material")
+    if compare_id not in {m["id"] for m in cfg["materials"]}:
+        compare_id = closest_clear_sample(cfg, mie_ctrl)["id"]
     rayleigh = optics[(compare_id, thickness)]
+    rayleigh_sd = optics_sd[(compare_id, thickness)]
     lines.append(
-        f"\n*Hazy vs. clear scattering ({thickness:.0f} mm disc):* the hazy control "
-        f"(`scat_length = {mie_ctrl['scat_length_mm']} mm`) reaches "
-        f"$\\epsilon_{{\\text{{geo}}}} = {100.0 * mie_eps:.1f}\\%$ against "
-        f"{100.0 * rayleigh:.1f}\\% for the clear `{compare_id}` sample, "
-        f"a **{rayleigh / max(mie_eps, 1e-6):.1f}×** collection gain."
+        f"\n*Hazy vs. clear scattering ({thickness:.0f} mm disc):* the clear `{compare_id}` "
+        f"sample collects **{rayleigh / max(mie_eps, 1e-6):.2f}×** more light than the hazy "
+        f"control (`scat_length = {mie_ctrl['scat_length_mm']} mm`, "
+        f"`abs_length = {mie_ctrl['abs_length_mm']} mm`): "
+        f"$\\epsilon_{{\\text{{geo}}}} = {100.0 * rayleigh:.1f} \\pm {100.0 * rayleigh_sd:.1f}\\%$ "
+        f"against {100.0 * mie_eps:.1f} \\pm {100.0 * mie_sd:.1f}\\% for the hazy control, "
+        f"both {thickness:.0f} mm thick and read out by the same SiPM."
     )
     (RESULTS_DIR / "summary_table.md").write_text("\n".join(lines) + "\n")
 
@@ -504,28 +578,30 @@ def main():
     print("[3/4] Running the 3D optical photon Monte Carlo...")
     opt_cfg = cfg["optical_mc"]
     n_photons = 25_000 if args.smoke_test else opt_cfg["n_photons"]
-    optics = {
-        (mat["id"], t): optical_efficiency(
-            cfg, t, mat["rindex"], mat["abs_length_mm"], mat["scat_length_mm"],
-            n_photons, cfg["project"]["seed"])
-        for mat in cfg["materials"]
-        for t in cfg["geometry"]["thickness_scan_mm"]
-    }
+    base_seed = cfg["project"]["seed"]
+    optics, optics_sd = {}, {}
+    for mat in cfg["materials"]:
+        for t in cfg["geometry"]["thickness_scan_mm"]:
+            mean_eps, sd_eps = optical_efficiency_spread(
+                cfg, t, mat["rindex"], mat["abs_length_mm"], mat["scat_length_mm"],
+                n_photons, base_seed)
+            optics[(mat["id"], t)] = mean_eps
+            optics_sd[(mat["id"], t)] = sd_eps
     mie_ctrl = opt_cfg["mie_control"]
-    mie_eps = optical_efficiency(
+    mie_eps, mie_sd = optical_efficiency_spread(
         cfg, nom_T, mie_ctrl["rindex"], mie_ctrl["abs_length_mm"], mie_ctrl["scat_length_mm"],
-        n_photons, cfg["project"]["seed"] + 99)
+        n_photons, base_seed + 99)
 
     print("[4/4] Generating 300-DPI figures and summary_table.md...")
     plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.25})
-    summary, nominal = collect_metrics(cfg, jobs, optics, nom_E, nom_T, n_photons)
+    summary, nominal = collect_metrics(cfg, jobs, optics, optics_sd, nom_E, nom_T, n_photons)
     summary.to_csv(RESULTS_DIR / "all_metrics.csv", index=False)
 
     plot_setup_3d(cfg)
     plot_energy_deposition(summary, nominal, cfg, nom_E, nom_T)
-    plot_sipm_yield(summary, optics, mie_eps, cfg, nom_E, nom_T)
+    plot_sipm_yield(summary, optics, optics_sd, mie_eps, mie_sd, cfg, nom_E, nom_T)
     plot_scattering(summary, cfg, nom_T)
-    write_summary_table(summary, optics, mie_eps, mie_ctrl, cfg, nom_E, nom_T)
+    write_summary_table(summary, optics, optics_sd, mie_eps, mie_sd, mie_ctrl, cfg, nom_E, nom_T)
 
     print("\nDone! Inspect results/summary_table.md and results/fig1..fig4.png.")
 

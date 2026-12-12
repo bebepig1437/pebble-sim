@@ -43,9 +43,13 @@ METRICS = [
     ("radlen_mm", "mm", "Radiation length X0 of the composite"),
     ("x_over_X0_pct", "%", "Sample thickness in radiation lengths, 100*t/X0"),
     ("mpv_MeV", "MeV", "Landau/Moyal most-probable energy deposit in the sample"),
-    ("mpv_err_MeV", "MeV", "Standard error of the Moyal location parameter"),
+    ("mpv_lo_MeV", "MeV", "Lower bound of the bootstrap 95% interval on the MPV"),
+    ("mpv_hi_MeV", "MeV", "Upper bound of the bootstrap 95% interval on the MPV"),
+    ("mpv_err_MeV", "MeV", "Fit diagnostic, Moyal scale/sqrt(N); not a standard error"),
     ("moyal_scale", "MeV", "Moyal scale parameter (width of the Landau core)"),
-    ("eps_geo_pct", "%", "Optical collection efficiency from the 3D photon Monte Carlo"),
+    ("eps_geo_pct", "%", "Optical collection efficiency, mean over independent photon streams"),
+    ("eps_geo_sd_pct", "%", "Seed-to-seed spread of the collection efficiency"),
+    ("eps_geo_seeds", "count", "Number of photon streams behind the collection efficiency"),
     ("n_pe_nom", "p.e.", "Expected SiPM photoelectrons at nominal light yield"),
     ("n_pe_min", "p.e.", "Expected photoelectrons at the low light-yield bound"),
     ("n_pe_max", "p.e.", "Expected photoelectrons at the high light-yield bound"),
@@ -108,6 +112,18 @@ def load_runs() -> tuple[pd.DataFrame, pd.DataFrame, list[dict]]:
         "status": "PASS" if bool((meta["rows_on_disk"] == meta["events"]).all()) else "FAIL",
         "detail": f"{int(meta['rows_on_disk'].sum())} event rows for "
                   f"{int(meta['events'].sum())} declared events across {len(meta)} runs",
+    })
+
+    if "seed" in meta.columns and meta["seed"].notna().all():
+        seed_check = ("PASS", f"{len(meta)} runs carry a seed")
+    else:
+        recorded = int(meta["seed"].notna().sum()) if "seed" in meta.columns else 0
+        seed_check = ("WARN", f"{recorded}/{len(meta)} runs carry a seed; rerun the pipeline "
+                               "so src/sim.cc writes one")
+    checks.append({
+        "check": "every run's .meta.json records its random seed",
+        "status": seed_check[0],
+        "detail": seed_check[1],
     })
     return metrics, meta, checks
 
@@ -367,8 +383,9 @@ def write_summary(metrics: pd.DataFrame, meta: pd.DataFrame, samples: pd.DataFra
         for _, r in df.iterrows():
             out.append(
                 f"| {r['label']} | {r['density_g_cm3']:.2f} | {r['radlen_mm']:.1f} "
-                f"| {r['x_over_X0_pct']:.2f} | {r['mpv_MeV']:.3f} ± {r['mpv_err_MeV']:.3f} "
-                f"| {r['eps_geo_pct']:.1f} | {r['n_pe_nom']:.0f} "
+                f"| {r['x_over_X0_pct']:.2f} | {r['mpv_MeV']:.3f} "
+                f"({r['mpv_lo_MeV']:.3f}–{r['mpv_hi_MeV']:.3f}) "
+                f"| {r['eps_geo_pct']:.1f} ± {r['eps_geo_sd_pct']:.1f} | {r['n_pe_nom']:.0f} "
                 f"({r['n_pe_min']:.0f}–{r['n_pe_max']:.0f}) "
                 f"| {r['rms_scatter_mrad']:.2f} | {r['highland_mrad']:.2f} "
                 f"| {r['brem_rate_pct']:.2f} |")
@@ -407,13 +424,14 @@ def write_summary(metrics: pd.DataFrame, meta: pd.DataFrame, samples: pd.DataFra
         "## How to read these numbers",
         "",
         "- **MPV ΔE** is the Moyal location parameter of the energy deposit in the sample,",
-        "  fitted after discarding the lowest 1% and the upper 1.5% of the triggered",
-        "  distribution. The quoted error is the standard error of that fit; it reflects",
-        "  the 2 000-event sample size, not detector resolution.",
+        "  fitted between a fixed 10 keV floor and the 98.5th percentile of the triggered",
+        "  distribution. The bracket is a bootstrap 95% interval over triggered events, so",
+        "  it reflects the event count, not detector resolution. The `mpv_err_MeV` column is",
+        "  the fit diagnostic scale/sqrt(N) and is not a standard error.",
         "- **$\\epsilon_{geo}$** is the fraction of generated scintillation photons that",
-        "  reach the readout face, from the 3D ray-traced Monte Carlo. It carries **no",
-        "  quoted uncertainty**: it is a single seeded configuration, so treat differences",
-        "  of a few percent between samples as indicative rather than significant.",
+        "  reach the readout face, from the 3D ray-traced Monte Carlo. It is the mean over",
+        "  several independent photon streams, and the quoted spread is the seed-to-seed",
+        "  standard deviation, so differences smaller than that spread are not resolved.",
         "- **SiPM p.e.** is $\\Delta E_{MPV} \\times$ light yield $\\times\\ \\epsilon_{geo} \\times$ PDE.",
         "  The bracket spans the light-yield range assumed for that material, so it is a",
         "  parameter uncertainty, not a statistical one.",
@@ -538,9 +556,6 @@ def write_summary(metrics: pd.DataFrame, meta: pd.DataFrame, samples: pd.DataFra
                     "this comparison as agreement; find out whether the difference is the "
                     "transport model or the 98%-core trim before using it.")
     items += [
-        f"**Optical efficiency has no error bar** — one seeded photon transport per "
-        f"(sample, thickness). Fix: repeat with several seeds and report the seed spread, "
-        f"otherwise sub-5% efficiency differences between samples are not resolvable.",
         f"**Statistical reach** — {int(meta['events'].min()):,} primaries per run, so the "
         "Moyal errors are fit errors only. Fix: rerun without `--smoke-test` for the full "
         "event count.",
@@ -582,6 +597,16 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
+def run_seeds() -> list[int]:
+    """Seeds written by each run's own metadata, so the archive names them all."""
+    seeds = []
+    for path in sorted(RAW.glob("*.csv.meta.json")):
+        seed = json.loads(path.read_text()).get("seed")
+        if seed is not None:
+            seeds.append(int(seed))
+    return sorted(set(seeds))
+
+
 def write_manifest(cfg: dict, config_name: str, samples: pd.DataFrame, tidy: pd.DataFrame,
                    events: pd.DataFrame, checks: list[dict]) -> None:
     try:
@@ -599,6 +624,7 @@ def write_manifest(cfg: dict, config_name: str, samples: pd.DataFrame, tidy: pd.
         "config_used": config_name,
         "git_commit": commit,
         "seed": cfg["project"].get("seed"),
+        "seeds": run_seeds() or None,
         "python": platform.python_version(),
         "platform": platform.platform(),
         "counts": {
