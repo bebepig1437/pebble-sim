@@ -413,6 +413,7 @@ public:
              << "  \"thickness_mm\": " << fCfg.thickness_mm << ",\n"
              << "  \"energy_GeV\": " << fCfg.energy_GeV << ",\n"
              << "  \"events\": " << fCfg.events << ",\n"
+             << "  \"seed\": " << fCfg.seed << ",\n"
              << "  \"density_g_cm3\": " << mat->GetDensity() / (g / cm3) << ",\n"
              << "  \"radlen_mm\": " << radlen_mm << ",\n"
              << "  \"x_over_X0\": " << (fCfg.thickness_mm / radlen_mm) << "\n"
