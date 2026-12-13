@@ -8,6 +8,9 @@ results/
 # CMake build tree and compiled binary
 build/
 
+# Release bundles: attach them to a tag, do not commit them
+dist/
+
 # Private configuration holding real material formulations and tuning.
 # The repository ships config.json (generic template) only.
 config.local.json

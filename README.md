@@ -133,6 +133,7 @@ definitions in `config.local.json`.
 | --- | --- |
 | `--smoke-test` | 2,000 events and a reduced photon sample for a fast check |
 | `--skip-geant4` | Reuse the cached per-event CSVs, re-run optics and plots only |
+| `--paper-figures` | Also write one file per figure panel to `results/paper/` (PNG and PDF), so a paper figure carries one claim |
 
 The Geant4 executable can also be driven directly, which is useful when
 debugging one configuration:
@@ -164,6 +165,7 @@ debugging one configuration:
 | `fluka/compare_fluka.py` | Side-by-side FLUKA vs Geant4 comparison table and figure |
 | `tools/build_dataset.py` | Consolidates `results/` into a tidy, documented dataset bundle |
 | `tools/build_report.py` | Builds one shareable PDF report and a headline CSV from `results/` |
+| `tools/export_release.py` | Copies the headline and sample tables into `dist/<tag>/` for a release |
 | `results/` | Generated figures, per-job metrics and the summary table (gitignored) |
 
 ## Consolidating the results
@@ -191,6 +193,22 @@ script stops with an error instead of drawing a stale page: the nominal point
 must come from the config and exist in the metrics table, the photon count behind
 the optical efficiency must equal `optical_mc.n_photons` in the config, and
 `results/` must not be newer than the dataset build it is checked against.
+
+## Releasing the numbers
+
+`results/` is gitignored, so a paper must never link a path inside it: the link
+would 404 for every reader. Tag the commit instead, and attach the tables to
+the tag.
+
+```bash
+python tools/build_report.py
+python tools/export_release.py --tag v1.0.0
+```
+
+`dist/v1.0.0/` then holds `headline.csv`, `samples.csv`, a short `README.md` and
+`SHA256SUMS`. Upload those four files as release assets, or as a Zenodo record
+built from the same tag, and cite the tag and its DOI in the paper. `dist/` is
+gitignored like `results/`, so the bundle only ever travels as a release asset.
 
 ## FLUKA cross-check
 
