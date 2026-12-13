@@ -14,6 +14,7 @@ formulations) and otherwise from config.json (the generic template).
 
 import argparse
 import json
+import re
 import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ ROOT = Path(__file__).resolve().parent
 BUILD_DIR = ROOT / "build"
 RESULTS_DIR = ROOT / "results"
 DATA_DIR = RESULTS_DIR / "raw_csv"
+PAPER_DIR = RESULTS_DIR / "paper"
 BIN_PATH = BUILD_DIR / "thin_scint_sim"
 
 # Percentile that cuts the Rutherford tails before the planar RMS is taken.
@@ -432,7 +434,18 @@ def plot_energy_deposition(summary, nominal, cfg, energy, thickness):
     plt.close()
 
 
-def plot_sipm_yield(summary, optics, optics_sd, mie_eps, mie_sd, cfg, energy, thickness):
+def save_panel(ax, stem):
+    """Write one axis on its own, for a paper figure that carries one claim."""
+    fig = ax.get_figure()
+    fig.canvas.draw()
+    box = ax.get_tightbbox(fig.canvas.get_renderer()).transformed(fig.dpi_scale_trans.inverted())
+    PAPER_DIR.mkdir(parents=True, exist_ok=True)
+    for ext in ("png", "pdf"):
+        fig.savefig(PAPER_DIR / f"{stem}.{ext}", bbox_inches=box.expanded(1.03, 1.05), dpi=300)
+
+
+def plot_sipm_yield(summary, optics, optics_sd, mie_eps, mie_sd, cfg, energy, thickness,
+                    paper=False):
     """SiPM photoelectron yield vs. thickness, and Rayleigh vs. Mie collection."""
     opt_cfg = cfg["optical_mc"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.8), dpi=300,
@@ -454,9 +467,16 @@ def plot_sipm_yield(summary, optics, optics_sd, mie_eps, mie_sd, cfg, energy, th
     ax1.legend(frameon=True, fontsize=8)
 
     def short_label(text):
-        """Keep the bar axis readable without hardcoding any material name."""
-        text = text.split(" (")[0]
-        return text.replace(" ", "\n", 1) if len(text) > 12 else text
+        """Keep the bar axis readable without hardcoding any material name.
+
+        The loading is kept: two samples of one family share a name but differ in
+        wt%, and identical labels stack two bars on one category.
+        """
+        name = text.split(" (")[0]
+        match = re.search(r"(\d+(?:\.\d+)?)\s*wt%", text)
+        if match:
+            name = f"{name} {match.group(1)} wt%"
+        return name.replace(" ", "\n", 1) if len(name) > 12 else name
 
     bars = [("Hazy\ncontrol", mie_eps, mie_sd, "#94A3B8")]
     bars += [(short_label(mat["label"]), optics[(mat["id"], thickness)],
@@ -476,10 +496,13 @@ def plot_sipm_yield(summary, optics, optics_sd, mie_eps, mie_sd, cfg, energy, th
 
     fig.tight_layout()
     plt.savefig(RESULTS_DIR / "fig3_sipm_yield.png", dpi=300)
+    if paper:
+        save_panel(ax1, "fig_yield_vs_thickness")
+        save_panel(ax2, "fig_collection_efficiency")
     plt.close()
 
 
-def plot_scattering(summary, cfg, thickness):
+def plot_scattering(summary, cfg, thickness, paper=False):
     """MCS angle vs. the Highland formula, and Bremsstrahlung rate vs. beam energy."""
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.6), dpi=300)
     for mat in cfg["materials"]:
@@ -505,6 +528,9 @@ def plot_scattering(summary, cfg, thickness):
 
     plt.tight_layout()
     plt.savefig(RESULTS_DIR / "fig4_scattering_brem.png", dpi=300)
+    if paper:
+        save_panel(ax1, "fig_scattering_highland")
+        save_panel(ax2, "fig_bremsstrahlung")
     plt.close()
 
 
@@ -553,6 +579,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--smoke-test", action="store_true", help="fast 2,000-event verification run")
     parser.add_argument("--skip-geant4", action="store_true", help="reuse cached CSVs, re-run optics and plots")
+    parser.add_argument("--paper-figures", action="store_true",
+                        help="also write one file per panel to results/paper/")
     args = parser.parse_args()
 
     cfg, config_path = load_config()
@@ -599,8 +627,9 @@ def main():
 
     plot_setup_3d(cfg)
     plot_energy_deposition(summary, nominal, cfg, nom_E, nom_T)
-    plot_sipm_yield(summary, optics, optics_sd, mie_eps, mie_sd, cfg, nom_E, nom_T)
-    plot_scattering(summary, cfg, nom_T)
+    plot_sipm_yield(summary, optics, optics_sd, mie_eps, mie_sd, cfg, nom_E, nom_T,
+                    paper=args.paper_figures)
+    plot_scattering(summary, cfg, nom_T, paper=args.paper_figures)
     write_summary_table(summary, optics, optics_sd, mie_eps, mie_sd, mie_ctrl, cfg, nom_E, nom_T)
 
     print("\nDone! Inspect results/summary_table.md and results/fig1..fig4.png.")
