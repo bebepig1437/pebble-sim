@@ -2,13 +2,12 @@
 
 **A Geant4 + 3D optical Monte Carlo framework for thin composite scintillators.**
 
-**PEBBLE** — **P**erovskite **E**lectron **B**eam **B**enchmark for **L**ight
-**E**mission. Six letters, six words; each one names a load-bearing piece of the
-simulation:
+**PEBBLE** is the project name; it is not an acronym for a material class. Each
+letter names a load-bearing piece of the simulation:
 
 | Letter | Word | What it names here |
 | --- | --- | --- |
-| **P** | Perovskite | the class of composite scintillator the framework is built to evaluate |
+| **P** | Plate | the thin composite scintillator disc the framework is built to evaluate |
 | **E** | Electron | the single-electron beam this code models |
 | **B** | Beam | the trigger telescope and beam-spot geometry reproduced from `config.json` |
 | **B** | Benchmark | the reference quantities — energy-loss MPV, collection efficiency, photoelectron yield, scattering RMS — a sample is judged against |
